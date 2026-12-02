@@ -14,6 +14,41 @@ from .testing_support import WorkingDirectoryTestCase
 
 
 class WorkingDirectoryUIResetTests(WorkingDirectoryTestCase):
+    def test_changing_seed_refreshes_both_workflows_without_selecting_another_replica(self):
+        import gradio as gr
+        import webui
+
+        config = webui.blocks.get_config_file()
+        changes = [dep for dep in config["dependencies"] if dep["api_name"].startswith("replica_file_names")]
+        self.assertEqual(len(changes), 2)
+        for name in ("nvt_0.mdp", "nvt_0.tpr", "nvt_0.gro", "md_0.cpt",
+                     "npt_42.gro", "md_42.tpr", "md_42.cpt", "md_42.xtc"):
+            with open(self.path(name), "w"):
+                pass
+        for change in changes:
+            fields = [webui.blocks.blocks[i] for i in change["outputs"]]
+            self.assertEqual(tuple(field.value for field in fields), utils.replica_file_names(0))
+            refresh, = [dep for dep in config["dependencies"] if dep["trigger_after"] == change["id"]]
+            callback = webui.blocks.fns[refresh["id"]].fn
+            self.assertEqual(callback(None), gr.skip())
+            values = {i: webui.blocks.blocks[i].value for i in refresh["inputs"]}
+            values[refresh["inputs"][0]] = self.working_directory_path
+            values.update(zip(change["outputs"], utils.replica_file_names(42)))
+            updates = callback(*(values[i] for i in refresh["inputs"]))
+            selected = dict(zip(refresh["outputs"], updates))
+            def selection(action, argument):
+                handler, = [fn for fn in webui.blocks.fns.values()
+                            if getattr(fn.fn, "__module__", None) == callback.__module__
+                            and fn.fn.__name__ == action]
+                return selected[handler.inputs[argument]._id]["value"]
+            self.assertIsNone(selection("on_generate_nvt_equilibration_tpr_file", 3))
+            self.assertIsNone(selection("on_run_nvt_equilibration", 1))
+            self.assertIsNone(selection("on_generate_npt_equilibration_tpr_file", 1))
+            self.assertEqual(selection("on_generate_prod_md_tpr_file", 1), "npt_42.gro")
+            self.assertEqual(selection("on_run_prod_md", 1), "md_42.tpr")
+            self.assertEqual(selection("on_continue_prod_md", 2), "md_42.cpt")
+            self.assertEqual(selection("on_make_molecule_whole", 2), "md_42.xtc")
+
     def assert_file_browser_is_cleared(self, reset: tuple) -> None:
         """The common prefix covers every action tied to a selected file."""
         self.assertEqual(reset[:3], (None, None, None))

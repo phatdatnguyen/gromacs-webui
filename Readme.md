@@ -202,15 +202,29 @@ In **Generate Ligand Topology**, selecting a CHARMM protein force field selects
 **CGenFF**. Upload the GROMACS-format ZIP from CGenFF. The app stores the
 original topology as `ligand.top`, reads the ligand-specific parameters it
 references, and makes its matching PDB available as `ligand_cgenff.pdb`.
-An existing ligand PDB remains the default docked pose. You can also upload a
-loose `.top` together with its referenced `.itp` or `.prm` files.
+Use a CGenFF export whose ligand coordinates are in the binding pose and coordinate
+frame of your uploaded protein. The complex uses the ligand PDB from that ZIP.
+For **ACPYPE**, upload the ligand PDB inside the same accordion.
 
 Use **Merge structure** and **Merge topology** with the chosen pose and
 `ligand.top`. The app checks atom order and creates `ligand_cgenff.itp` for the
 complex. Ligand position restraints apply under `POSRES_LIG`. If the export
 references `posre.itp` and omits it, the app uses 1000 kJ/mol/nm² restraints
-on ligand heavy atoms when their masses are supplied. Upload the export's own
-`posre.itp` to use its restraint definitions.
+on ligand heavy atoms when their masses are supplied. A `posre.itp` included in
+the ZIP supplies its own restraint definitions.
+
+### Independent replicas
+
+Choose **Initial Velocity Random Seed** in **NVT Equilibration**. The default is
+`0`. For each explicit seed, generate a new NVT MDP and TPR and run NVT, NPT,
+and production in order. With seed `42`, their files use the stems `nvt_42`,
+`npt_42`, and `md_42`, including the compressed trajectories and checkpoints.
+Changing the seed updates the suggested names. You can edit them before generating files.
+With `-1`, GROMACS picks the velocity seed and the filenames use the literal
+`-1` suffix, so repeated automatic runs need distinct names or directories.
+
+Production inherits the equilibrated velocities. Use **Resume interrupted
+production MD** with the matching checkpoint to finish an interrupted run.
 
 ## Start web UI
 To start the web UI:

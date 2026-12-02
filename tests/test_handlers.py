@@ -273,16 +273,13 @@ class AccordionAndSelectionTests(unittest.TestCase):
         self.assertTrue(anion_charge["visible"])
         self.assertTrue(all(update["visible"] for update in counts))
 
-    def test_mdp_type_switch_renames_the_parameter_file(self):
-        seed_box, file_name = workflow.on_change_mdp_type("Initial")
-        # Production inherits equilibrated velocities, so neither mode asks for
-        # a new random seed.
-        self.assertFalse(seed_box["visible"])
-        self.assertEqual(file_name, "md_initial.mdp")
-
-        seed_box, file_name = workflow.on_change_mdp_type("Continuation")
-        self.assertFalse(seed_box["visible"])
-        self.assertEqual(file_name, "md_continue.mdp")
+    def test_replica_names_follow_the_nvt_seed(self):
+        for seed in (0, 37, -1):
+            self.assertEqual(utils.replica_file_names(seed),
+                             tuple(f"{stage}_{seed}{suffix}" for stage, suffix in (
+                                 ("nvt", ".mdp"), ("nvt", ".tpr"), ("npt", ".mdp"), ("npt", ".tpr"),
+                                 ("md", ".mdp"), ("md", ".tpr"), ("md", "_whole.xtc"),
+                                 ("md", "_center.xtc"), ("md", "_fit.xtc"))))
 
     def test_button_state_follows_the_process_state(self):
         state = utils.ProcessStateDict()
@@ -426,14 +423,14 @@ class MdpCallbackTests(WorkingDirectoryTestCase):
             (workflow, "on_generate_npt_equilibration_mdp_file",
              (100, 0.003, 300, 1.0, "unsafe_npt.mdp", "AMBER99SB-ILDN")),
             (workflow, "on_generate_prod_md_mdp_file",
-             (1, 0.003, 300, 1.0, "Initial", 0, "unsafe_md.mdp",
+             (1, 0.003, 300, 1.0, "unsafe_md.mdp",
               "AMBER99SB-ILDN")),
             (complex_workflow, "on_generate_nvt_equilibration_mdp_file",
              (100, 0.003, 300, "unsafe_complex_nvt.mdp", "AMBER99SB-ILDN")),
             (complex_workflow, "on_generate_npt_equilibration_mdp_file",
              (100, 0.003, 300, 1.0, "unsafe_complex_npt.mdp", "AMBER99SB-ILDN")),
             (complex_workflow, "on_generate_prod_md_mdp_file",
-             (1, 0.003, 300, 1.0, "Initial", 0, "unsafe_complex_md.mdp",
+             (1, 0.003, 300, 1.0, "unsafe_complex_md.mdp",
               False, "ani2x", "Protein_LIG", "AMBER99SB-ILDN")),
         )
         for module, handler_name, arguments in cases:
@@ -1007,7 +1004,7 @@ class ShippedSafetyDefaultsTests(unittest.TestCase):
             self.assertEqual(maxwarn_inputs[0].value, 5)
         self.assertEqual(len(found), 2)
 
-    def test_nvt_random_seed_sliders_ship_with_and_forward_minus_one(self):
+    def test_nvt_random_seed_sliders_default_to_zero_and_forward_the_seed(self):
         import gradio as gr
         import webui
 
@@ -1020,7 +1017,7 @@ class ShippedSafetyDefaultsTests(unittest.TestCase):
         for slider in sliders:
             self.assertEqual(slider.minimum, -1)
             self.assertEqual(slider.maximum, 2_147_483_647)
-            self.assertEqual(slider.value, -1)
+            self.assertEqual(slider.value, 0)
             self.assertEqual(slider.step, 1)
             self.assertEqual(slider.precision, 0)
 
@@ -1034,7 +1031,7 @@ class ShippedSafetyDefaultsTests(unittest.TestCase):
             found.append(handler.fn.__module__)
             self.assertTrue(any(handler.inputs[-1] is slider
                                 for slider in sliders))
-            self.assertEqual(handler.inputs[-1].value, -1)
+            self.assertEqual(handler.inputs[-1].value, 0)
         self.assertCountEqual(
             found, [workflow.__name__, complex_workflow.__name__])
 

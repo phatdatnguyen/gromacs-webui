@@ -57,7 +57,8 @@ class MethodTests(TestCase):
         self.assertEqual(controls["inputs"], [radio_id])
         self.assertEqual([components[i]["visible"] for i in controls["outputs"]], [True, False])
         upload_id = deps["on_upload_cgenff_topology"]["inputs"][-1]
-        self.assertIn(".zip", components[upload_id]["file_types"])
+        self.assertEqual(components[upload_id]["file_types"], [".zip"])
+        self.assertEqual(components[upload_id]["file_count"], "single")
 
     def test_method_and_visibility_follow_force_field(self):
         for field in ("CHARMM27", "CHARMM36m", "charmm36-jul2022"):
@@ -68,6 +69,23 @@ class MethodTests(TestCase):
             self.assertEqual(acpype["visible"], method == "ACPYPE")
             self.assertEqual(cgenff_controls["visible"], method == "CGenFF")
 
+    def test_uploads_belong_to_their_topology_accordion(self):
+        import gradio as gr
+        import webui
+
+        blocks = list(webui.blocks.blocks.values())
+        def accordion(component):
+            while not isinstance(component, gr.Accordion):
+                component = component.parent
+            return component
+        proteins = [b for b in blocks if getattr(b, "label", None) == "Upload Protein Structure File"]
+        self.assertEqual([accordion(b).label for b in proteins], ["Generate Protein Topology"] * 2)
+        ligand, = [b for b in blocks if getattr(b, "label", None) == "Upload Ligand Structure File"]
+        radio, = [b for b in blocks if getattr(b, "label", None) == "Topology method"]
+        self.assertIs(accordion(ligand), accordion(radio))
+        self.assertLess(radio._id, ligand._id)
+        self.assertFalse(any(getattr(b, "label", None) == "Initial or continuation" for b in blocks))
+
 
 class ImportTests(WorkingDirectoryTestCase):
     def setUp(self):
@@ -77,8 +95,8 @@ class ImportTests(WorkingDirectoryTestCase):
         self.addCleanup(directory.cleanup)
         self.export = Path(directory.name)
 
-    def upload(self, *paths):
-        _, status = workflow.on_upload_cgenff_topology(str(self.job), [str(p) for p in paths])
+    def upload(self, path):
+        _, status = workflow.on_upload_cgenff_topology(str(self.job), str(path))
         return self.plain_text(status)
 
     def archive(self, **extra):
@@ -108,7 +126,8 @@ class ImportTests(WorkingDirectoryTestCase):
         self.assertNotIn(cgenff.SOURCE, updates[5]["choices"])
         (self.job / "ligand.pdb").write_text("separate docked pose")
         self.assertIn("saved as ligand.top", self.upload(self.archive()))
-        self.assertEqual(self.dropdowns()[4]["value"], "ligand.pdb")
+        self.assertEqual(self.dropdowns()[4]["choices"], [cgenff.COORDINATES])
+        self.assertEqual(self.dropdowns()[4]["value"], cgenff.COORDINATES)
         self.assertEqual((self.job / "ligand.pdb").read_text(), "separate docked pose")
 
         protein = '#include "charmm36.ff/forcefield.itp"\n[ system ]\nProtein\n[ molecules ]\nProtein 1\n'
@@ -125,22 +144,19 @@ class ImportTests(WorkingDirectoryTestCase):
             self.assertNotIn(unwanted, itp)
         self.assertIn('#include "ligand_cgenff.itp"', (self.job / "complex.top").read_text())
 
-    def test_loose_parameters_can_follow_the_topology_without_reusing_protein_restraints(self):
-        top = self.export / "export.top"
-        top.write_text(TOP)
-        (self.job / "posre.itp").write_text("protein restraints")
-        self.assertIn("lig_ffbonded.itp", self.upload(top))
-        params = self.export / "lig_ffbonded.itp"
-        params.write_text(PARAMS)
-        posre = self.export / "posre.itp"
-        posre.write_text("[ position_restraints ]\n2 1 250 250 250\n")
-        self.assertIn("saved as ligand.top", self.upload(params, posre))
-        text, missing, generated = cgenff.molecule_text(self.job / cgenff.SOURCE, self.job / cgenff.COMPANIONS)
-        self.assertFalse(missing)
-        self.assertFalse(generated)
-        self.assertIn("2 1 250 250 250", text)
-        self.assertEqual((self.job / "posre.itp").read_text(), "protein restraints")
-        self.assertIn("lig_ffbonded.itp", self.upload(top))
+    def test_incomplete_archive_preserves_previous_import(self):
+        self.upload(self.archive())
+        for missing in ("ligand_gmx.pdb", "charmm36.ff/lig_ffbonded.itp"):
+            bundle = self.export / "incomplete.zip"
+            with ZipFile(bundle, "w") as export:
+                for name, content in (("ligand_gmx.top", TOP + "; incomplete"),
+                                      ("ligand_gmx.pdb", PDB),
+                                      ("charmm36.ff/lig_ffbonded.itp", PARAMS)):
+                    if name != missing:
+                        export.writestr(name, content)
+            self.assertIn("Error uploading", self.upload(bundle))
+            self.assertEqual((self.job / cgenff.SOURCE).read_text(), TOP)
+            self.assertEqual(self.dropdowns()[4]["value"], cgenff.COORDINATES)
 
     def test_invalid_zip_preserves_the_previous_import(self):
         self.upload(self.archive())
@@ -148,13 +164,23 @@ class ImportTests(WorkingDirectoryTestCase):
         self.assertEqual((self.job / cgenff.SOURCE).read_text(), TOP)
         self.assertEqual((self.job / cgenff.COMPANIONS / "lig_ffbonded.itp").read_text(), PARAMS)
 
-    def test_oversized_loose_topology_preserves_the_previous_import(self):
+    def test_wrong_coordinate_order_is_rejected_before_replacing_an_import(self):
         self.upload(self.archive())
-        loose = self.export / "updated.top"
-        loose.write_text(TOP + "; updated parameters\n")
-        with patch.object(cgenff, "MAX_EDITABLE_TEXT_BYTES", len(TOP)):
-            self.assertIn("exceed the import size limit", self.upload(loose))
-        self.assertEqual((self.job / cgenff.SOURCE).read_text(), TOP)
+        status = self.upload(self.archive(**{"ligand_gmx.pdb": "".join(reversed(PDB.splitlines(keepends=True)))}))
+        self.assertIn("must match the topology", status)
+        self.assertEqual((self.job / cgenff.COORDINATES).read_text(), PDB.replace("UNL", "LIG"))
+
+    def test_loose_topology_is_rejected(self):
+        loose = self.export / "ligand.top"
+        loose.write_text(TOP)
+        self.assertIn("Upload one GROMACS-format ZIP", self.upload(loose))
+        self.assertFalse((self.job / cgenff.SOURCE).exists())
+        self.assertFalse(self.dropdowns()[4]["choices"])
+
+    def test_oversized_zip_member_is_rejected(self):
+        with patch.object(cgenff, "MAX_EDITABLE_TEXT_BYTES", len(TOP) - 1):
+            self.assertIn("exceed the import size limit", self.upload(self.archive()))
+        self.assertFalse((self.job / cgenff.SOURCE).exists())
 
     def test_upload_preserves_an_edited_archive_pose(self):
         self.upload(self.archive())

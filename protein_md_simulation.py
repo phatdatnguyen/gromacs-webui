@@ -615,24 +615,18 @@ def on_file_list_change(working_directory_path: str, protein_structure_file_name
         nvt_equilibration_input_topology_file_name_value = topology_files[0] if topology_files else None
 
     # Update nvt equilibration parameter file dropdown
-    if nvt_equilibration_parameter_file_name in parameter_files:
-        nvt_equilibration_parameter_file_name_value = nvt_equilibration_parameter_file_name
-    else:
-        nvt_equilibration_parameter_file_name_value = parameter_files[0] if parameter_files else None
+    nvt_equilibration_parameter_file_name_value = select_replica_file(
+        nvt_equilibration_parameter_file_name, parameter_files)
 
     # Update nvt equilibration run input file dropdown
-    if nvt_equilibration_run_input_file_name in run_input_files:
-        nvt_equilibration_run_input_file_name_value = nvt_equilibration_run_input_file_name
-    else:
-        nvt_equilibration_run_input_file_name_value = run_input_files[0] if run_input_files else None
+    nvt_equilibration_run_input_file_name_value = select_replica_file(
+        nvt_equilibration_run_input_file_name, run_input_files)
 
     # Update npt equilibration input file dropdown
     nvt_output_structure = (os.path.splitext(nvt_equilibration_run_input_file_name)[0] + ".gro"
                             if nvt_equilibration_run_input_file_name else "")
-    if nvt_equilibration_run_input_file_name in run_input_files and nvt_output_structure in structure_files:
-        npt_equilibration_input_file_name_value = nvt_output_structure
-    else:
-        npt_equilibration_input_file_name_value = structure_files[0] if structure_files else None
+    npt_equilibration_input_file_name_value = select_replica_file(
+        nvt_output_structure, structure_files)
     
     # Update npt equilibration run input topology file dropdown
     if generate_ions_output_topology_file_name in topology_files:
@@ -641,24 +635,18 @@ def on_file_list_change(working_directory_path: str, protein_structure_file_name
         npt_equilibration_input_topology_file_name_value = topology_files[0] if topology_files else None
     
     # Update npt equilibration parameter file dropdown
-    if npt_equilibration_parameter_file_name in parameter_files:
-        npt_equilibration_parameter_file_name_value = npt_equilibration_parameter_file_name
-    else:
-        npt_equilibration_parameter_file_name_value = parameter_files[0] if parameter_files else None
+    npt_equilibration_parameter_file_name_value = select_replica_file(
+        npt_equilibration_parameter_file_name, parameter_files)
 
     # Update npt equilibration run input file dropdown
-    if npt_equilibration_run_input_file_name in run_input_files:
-        npt_equilibration_run_input_file_name_value = npt_equilibration_run_input_file_name
-    else:
-        npt_equilibration_run_input_file_name_value = run_input_files[0] if run_input_files else None
+    npt_equilibration_run_input_file_name_value = select_replica_file(
+        npt_equilibration_run_input_file_name, run_input_files)
 
     # Update production MD input file dropdown
     npt_output_structure = (os.path.splitext(npt_equilibration_run_input_file_name)[0] + ".gro"
                             if npt_equilibration_run_input_file_name else "")
-    if npt_equilibration_run_input_file_name in run_input_files and npt_output_structure in structure_files:
-        prod_md_input_file_name_value = npt_output_structure
-    else:
-        prod_md_input_file_name_value = structure_files[0] if structure_files else None
+    prod_md_input_file_name_value = select_replica_file(
+        npt_output_structure, structure_files)
     
     # Update production MD run input topology file dropdown
     if generate_ions_output_topology_file_name in topology_files:
@@ -667,16 +655,12 @@ def on_file_list_change(working_directory_path: str, protein_structure_file_name
         prod_md_input_topology_file_name_value = topology_files[0] if topology_files else None
     
     # Update production MD parameter file dropdown
-    if prod_md_parameter_file_name in parameter_files:
-        prod_md_parameter_file_name_value = prod_md_parameter_file_name
-    else:
-        prod_md_parameter_file_name_value = parameter_files[0] if parameter_files else None
+    prod_md_parameter_file_name_value = select_replica_file(
+        prod_md_parameter_file_name, parameter_files)
 
     # Update production MD run input file dropdown
-    if prod_md_run_input_file_name in run_input_files:
-        prod_md_run_input_file_name_value = prod_md_run_input_file_name
-    else:
-        prod_md_run_input_file_name_value = run_input_files[0] if run_input_files else None
+    prod_md_run_input_file_name_value = select_replica_file(
+        prod_md_run_input_file_name, run_input_files)
 
     # Update production MD checkpoint file dropdown
     production_checkpoint = (
@@ -690,30 +674,22 @@ def on_file_list_change(working_directory_path: str, protein_structure_file_name
         prod_md_checkpoint_file_name_value = None
 
     # Update fix trajectory run input file dropdown
-    if prod_md_run_input_file_name in run_input_files:
-        fix_traj_run_input_file_name_value = prod_md_run_input_file_name
-    else:
-        fix_traj_run_input_file_name_value = run_input_files[0] if run_input_files else None
+    fix_traj_run_input_file_name_value = select_replica_file(
+        prod_md_run_input_file_name, run_input_files)
 
     # Update make molecule whole input trajectory file dropdown
     production_trajectory = (os.path.splitext(prod_md_run_input_file_name)[0] + ".xtc"
                              if prod_md_run_input_file_name else "")
-    if prod_md_run_input_file_name in run_input_files and production_trajectory in trajectory_files:
-        make_mol_whole_input_traj_file_name_value = production_trajectory
-    else:
-        make_mol_whole_input_traj_file_name_value = trajectory_files[0] if trajectory_files else None
+    make_mol_whole_input_traj_file_name_value = select_replica_file(
+        production_trajectory, trajectory_files)
 
     # Update center protein input trajectory file dropdown
-    if make_mol_whole_output_traj_file_name in trajectory_files:
-        center_protein_input_traj_file_name_value = make_mol_whole_output_traj_file_name
-    else:
-        center_protein_input_traj_file_name_value = trajectory_files[0] if trajectory_files else None
+    center_protein_input_traj_file_name_value = select_replica_file(
+        make_mol_whole_output_traj_file_name, trajectory_files)
 
     # Update fit backbone input trajectory file dropdown
-    if center_protein_output_traj_file_name in trajectory_files:
-        fit_backbone_input_traj_file_name_value = center_protein_output_traj_file_name
-    else:
-        fit_backbone_input_traj_file_name_value = trajectory_files[0] if trajectory_files else None
+    fit_backbone_input_traj_file_name_value = select_replica_file(
+        center_protein_output_traj_file_name, trajectory_files)
 
     # Update analysis input file dropdown
     production_structure = (os.path.splitext(prod_md_run_input_file_name)[0] + ".gro"
@@ -1352,7 +1328,7 @@ def on_run_energy_minimization(working_directory_path: str, run_input_file_name:
 def on_generate_nvt_equilibration_mdp_file(working_directory_path: str, time_scale: float, time_step: float,
                                            temperature: float, parameter_file_name: str,
                                            force_field: str,
-                                           random_seed: int = -1) -> tuple[list[str], str]:
+                                           random_seed: int = 0) -> tuple[list[str], str]:
     """Write the restrained NVT equilibration MDP."""
     try:
         time_step = _validate_standard_time_step(time_step)
@@ -1730,26 +1706,18 @@ def on_run_npt_equilibration(working_directory_path: str, run_input_file_name: s
 
         return get_files_in_working_directory(working_directory_path), f"<span style='color:red;'>{status}</span>", process_state, gr.update(value="Start", variant="primary")
 
-def on_change_mdp_type(prod_md_mdp_type_radio: str) -> tuple[GradioUpdate, str]:
-    """Switch the production MDP between an initial run and a continuation."""
-    if prod_md_mdp_type_radio=="Initial":
-        return gr.update(visible=False), "md_initial.mdp"
-    else:
-        return gr.update(visible=False), "md_continue.mdp"
-
 def on_generate_prod_md_mdp_file(working_directory_path: str, time_scale: float, time_step: float,
-                                 temperature: float, pressure: float, mdp_type: str, random_seed: int,
+                                 temperature: float, pressure: float,
                                  parameter_file_name: str,
                                  force_field: str) -> tuple[list[str], str]:
     """Write a classical production MD MDP for the protein-only workflow."""
     try:
+        if not parameter_file_name:
+            raise ValueError("Enter a filename for the production MDP.")
         time_step = _validate_standard_time_step(time_step)
     except Exception as exc:
         status = "Error generating production MD parameter file!\n" + str(exc)
         return get_files_in_working_directory(working_directory_path), "<span style='color:red;'>" + status + "</span>"
-
-    if parameter_file_name is None or str(parameter_file_name).strip() == "":
-        parameter_file_name = "md_initial.mdp" if mdp_type == "Initial" else "md_continue.mdp"
 
     try:
         file_path = os.path.join(working_directory_path, parameter_file_name)
@@ -1759,8 +1727,6 @@ def on_generate_prod_md_mdp_file(working_directory_path: str, time_scale: float,
                 time_step_ps=time_step,
                 temperature=temperature,
                 pressure=pressure,
-                mdp_type=mdp_type,
-                random_seed=random_seed,
                 force_field=force_field,
             )
             atomic_write_text_file(file_path, file_content)
@@ -2595,11 +2561,10 @@ def protein_md_simulation_tab_content() -> None:
                         use_gpu = gr.Checkbox(
                             label="Use GPU",
                             value=is_gromacs_cuda_gpu_available())
-                with gr.Accordion(label="Upload Protein Structure", open=True):
+                with gr.Accordion(label="Generate Protein Topology", open=False):
                     with gr.Row():
                         protein_structure_file_name_textbox = gr.Textbox(label="Protein File Name", value="protein.pdb")
                         protein_structure_file = gr.File(label="Upload Protein Structure File", file_types=['.pdb'], interactive=False)
-                with gr.Accordion(label="Generate Protein Topology", open=False):
                     with gr.Row():
                         with gr.Column():
                             topology_input_file_name_dropdown = gr.Dropdown(label="Input File Name", choices=[], value=None)
@@ -2713,10 +2678,10 @@ def protein_md_simulation_tab_content() -> None:
                                 with gr.Column():
                                     nvt_random_seed_slider = gr.Slider(
                                         label="Initial Velocity Random Seed (gen-seed)",
-                                        info="Use a different explicit seed for each independent replica; -1 selects an automatic seed. Regenerate the NVT run input after changing it.",
+                                        info="Choose a seed for the NVT velocities and replica filenames. Use -1 for automatic velocities. Generate a new NVT parameter file and run input for each replica.",
                                         minimum=-1, maximum=2_147_483_647,
-                                        value=-1, step=1, precision=0)
-                                    nvt_equilibration_parameter_file_name_textbox = gr.Textbox(label="Parameter File Name", value="nvt.mdp")
+                                        value=0, step=1, precision=0)
+                                    nvt_equilibration_parameter_file_name_textbox = gr.Textbox(label="Parameter File Name", value="nvt_0.mdp")
                                     nvt_equilibration_parameter_file_button = gr.Button(value="Generate Parameter File")
                     with gr.Row():
                         with gr.Column():    
@@ -2728,7 +2693,7 @@ def protein_md_simulation_tab_content() -> None:
                                     nvt_equilibration_input_topology_file_name_dropdown = gr.Dropdown(label="Input Topology File Name", choices=[], value=None)
                                 with gr.Column():
                                     nvt_equilibration_parameter_file_dropdown = gr.Dropdown(label="Parameter File Name", choices=[], value=None)
-                                    nvt_equilibration_run_input_file_name_textbox = gr.Textbox(label="Run Input File Name", value="nvt.tpr")
+                                    nvt_equilibration_run_input_file_name_textbox = gr.Textbox(label="Run Input File Name", value="nvt_0.tpr")
                                     nvt_equilibration_run_input_file_button = gr.Button(value="Generate Run Input File")
                     with gr.Row():
                         with gr.Column():    
@@ -2753,7 +2718,7 @@ def protein_md_simulation_tab_content() -> None:
                                     npt_temperature_slider = gr.Slider(label="Target Temperature (K)", minimum=100, maximum=500, value=300, step=10)
                                     npt_pressure_slider = gr.Slider(label="Pressure (bar)", minimum=0.1, maximum=10, value=1, step=0.1)
                                 with gr.Column():
-                                    npt_equilibration_parameter_file_name_textbox = gr.Textbox(label="Parameter File Name", value="npt.mdp")
+                                    npt_equilibration_parameter_file_name_textbox = gr.Textbox(label="Parameter File Name", value="npt_0.mdp")
                                     npt_equilibration_parameter_file_button = gr.Button(value="Generate Parameter File")
                     with gr.Row():
                         with gr.Column():    
@@ -2765,7 +2730,7 @@ def protein_md_simulation_tab_content() -> None:
                                     npt_equilibration_input_topology_file_name_dropdown = gr.Dropdown(label="Input Topology File Name", choices=[], value=None)
                                 with gr.Column():
                                     npt_equilibration_parameter_file_dropdown = gr.Dropdown(label="Parameter File Name", choices=[], value=None)
-                                    npt_equilibration_run_input_file_name_textbox = gr.Textbox(label="Run Input File Name", value="npt.tpr")
+                                    npt_equilibration_run_input_file_name_textbox = gr.Textbox(label="Run Input File Name", value="npt_0.tpr")
                                     npt_equilibration_run_input_file_button = gr.Button(value="Generate Run Input File")
                     with gr.Row():
                         with gr.Column():    
@@ -2792,9 +2757,7 @@ def protein_md_simulation_tab_content() -> None:
                                             prod_md_temperature_slider = gr.Slider(label="Target Temperature (K)", minimum=100, maximum=500, value=300, step=10)
                                             prod_md_pressure_slider = gr.Slider(label="Pressure (bar)", minimum=0.1, maximum=10, value=1, step=0.1)
                                 with gr.Column():
-                                    prod_md_mdp_type_radio = gr.Radio(label="Initial or continuation", choices=["Initial", "Continuation"], value="Initial")
-                                    prod_md_random_seed_textbox = gr.Textbox(label="Random seed", value="0", visible=False)
-                                    prod_md_parameter_file_name_textbox = gr.Textbox(label="Parameter File Name", value="md_initial.mdp")
+                                    prod_md_parameter_file_name_textbox = gr.Textbox(label="Parameter File Name", value="md_0.mdp")
                                     prod_md_parameter_file_button = gr.Button(value="Generate Parameter File")
 
                     with gr.Row():
@@ -2807,7 +2770,7 @@ def protein_md_simulation_tab_content() -> None:
                                     prod_md_input_topology_file_name_dropdown = gr.Dropdown(label="Input Topology File Name", choices=[], value=None)
                                 with gr.Column():
                                     prod_md_parameter_file_dropdown = gr.Dropdown(label="Parameter File Name", choices=[], value=None)
-                                    prod_md_run_input_file_name_textbox = gr.Textbox(label="Run Input File Name", value="md.tpr")
+                                    prod_md_run_input_file_name_textbox = gr.Textbox(label="Run Input File Name", value="md_0.tpr")
                                     prod_md_run_input_file_button = gr.Button(value="Generate Run Input File")
                     with gr.Row():
                         with gr.Column():    
@@ -2837,19 +2800,19 @@ def protein_md_simulation_tab_content() -> None:
                                 gr.Markdown("***Make molecules whole***")
                             with gr.Row():   
                                 make_mol_whole_input_traj_file_name_dropdown = gr.Dropdown(label="Input Trajectory File Name", choices=[], value=None)
-                                make_mol_whole_output_traj_file_name_textbox = gr.Textbox(label="Output Trajectory File Name", value="md_whole.xtc")
+                                make_mol_whole_output_traj_file_name_textbox = gr.Textbox(label="Output Trajectory File Name", value="md_0_whole.xtc")
                                 make_mol_whole_button = gr.Button("Run")
                             with gr.Row():
                                 gr.Markdown("***Center protein in the box***")
                             with gr.Row():    
                                 center_protein_input_traj_file_name_dropdown = gr.Dropdown(label="Input Trajectory File Name", choices=[], value=None)
-                                center_protein_output_traj_file_name_textbox = gr.Textbox(label="Output Trajectory File Name", value="md_center.xtc")  
+                                center_protein_output_traj_file_name_textbox = gr.Textbox(label="Output Trajectory File Name", value="md_0_center.xtc")
                                 center_protein_button = gr.Button("Run")
                             with gr.Row():
                                 gr.Markdown("***Fit to protein backbone***")
                             with gr.Row():     
                                 fit_backbone_input_traj_file_name_dropdown = gr.Dropdown(label="Input Trajectory File Name", choices=[], value=None)   
-                                fit_backbone_output_traj_file_name_textbox = gr.Textbox(label="Output Trajectory File Name", value="md_fit.xtc")
+                                fit_backbone_output_traj_file_name_textbox = gr.Textbox(label="Output Trajectory File Name", value="md_0_fit.xtc")
                                 fit_backbone_button = gr.Button("Run")
                 with gr.Accordion(label="MD Trajectory Analysis", open=False):
                     with gr.Row():
@@ -2971,26 +2934,33 @@ def protein_md_simulation_tab_content() -> None:
     open_working_directory_button.click(on_open_working_directory_and_reset_ui,
                                         working_directory_dropdown,
                                         working_directory_open_outputs)
-    working_directory_file_list_state.change(on_file_list_change, [working_directory_path_state,
-                                                                   protein_structure_file_name_textbox, topology_output_file_name_textbox, box_output_file_name_textbox, topology_output_topology_file_name_textbox,
-                                                                   solvation_output_file_name_textbox, solvation_output_topology_file_name_textbox,
-                                                                   generate_ions_parameter_file_name_textbox, generate_ions_run_input_file_name_textbox, generate_ions_output_file_name_textbox, generate_ions_output_topology_file_name_textbox,
-                                                                   energy_minimization_parameter_file_name_textbox, energy_minimization_run_input_file_name_textbox,
-                                                                   nvt_equilibration_parameter_file_name_textbox, nvt_equilibration_run_input_file_name_textbox,
-                                                                   npt_equilibration_parameter_file_name_textbox, npt_equilibration_run_input_file_name_textbox,
-                                                                   prod_md_parameter_file_name_textbox, prod_md_run_input_file_name_textbox,
-                                                                   make_mol_whole_output_traj_file_name_textbox, center_protein_output_traj_file_name_textbox, fit_backbone_output_traj_file_name_textbox],
-                                             [working_directory_file_dataframe, topology_input_file_name_dropdown, box_input_file_name_dropdown,
-                                              solvation_input_file_name_dropdown, solvation_input_topology_file_name_dropdown,
-                                              generate_ions_input_file_name_dropdown, generate_ions_input_topology_file_name_dropdown, generate_ions_parameter_file_dropdown, generate_ions_run_input_file_dropdown,
-                                              energy_minimization_input_file_name_dropdown, energy_minimization_input_topology_file_name_dropdown, energy_minimization_parameter_file_dropdown, energy_minimization_run_input_file_dropdown,
-                                              nvt_equilibration_input_file_name_dropdown, nvt_equilibration_input_topology_file_name_dropdown, nvt_equilibration_parameter_file_dropdown, nvt_equilibration_run_input_file_dropdown,
-                                              npt_equilibration_input_file_name_dropdown, npt_equilibration_input_topology_file_name_dropdown, npt_equilibration_parameter_file_dropdown, npt_equilibration_run_input_file_dropdown,
-                                              prod_md_input_file_name_dropdown, prod_md_input_topology_file_name_dropdown, prod_md_parameter_file_dropdown, prod_md_run_input_file_dropdown, checkpoint_file_dropdown,
-                                              fix_traj_run_input_file_name_dropdown, make_mol_whole_input_traj_file_name_dropdown, center_protein_input_traj_file_name_dropdown, fit_backbone_input_traj_file_name_dropdown,
-                                              analysis_structure_file_name_dropdown, analysis_input_traj_file_name_dropdown,
-                                              trajectory_viewer_structure_file_dropdown, trajectory_viewer_trajectory_file_dropdown,
-                                              analysis_run_input_file_name_dropdown])
+    file_list_inputs = [
+        working_directory_path_state,
+        protein_structure_file_name_textbox, topology_output_file_name_textbox, box_output_file_name_textbox, topology_output_topology_file_name_textbox,
+        solvation_output_file_name_textbox, solvation_output_topology_file_name_textbox,
+        generate_ions_parameter_file_name_textbox, generate_ions_run_input_file_name_textbox, generate_ions_output_file_name_textbox, generate_ions_output_topology_file_name_textbox,
+        energy_minimization_parameter_file_name_textbox, energy_minimization_run_input_file_name_textbox,
+        nvt_equilibration_parameter_file_name_textbox, nvt_equilibration_run_input_file_name_textbox,
+        npt_equilibration_parameter_file_name_textbox, npt_equilibration_run_input_file_name_textbox,
+        prod_md_parameter_file_name_textbox, prod_md_run_input_file_name_textbox,
+        make_mol_whole_output_traj_file_name_textbox, center_protein_output_traj_file_name_textbox, fit_backbone_output_traj_file_name_textbox
+    ]
+    file_list_outputs = [
+        working_directory_file_dataframe, topology_input_file_name_dropdown, box_input_file_name_dropdown,
+        solvation_input_file_name_dropdown, solvation_input_topology_file_name_dropdown,
+        generate_ions_input_file_name_dropdown, generate_ions_input_topology_file_name_dropdown, generate_ions_parameter_file_dropdown, generate_ions_run_input_file_dropdown,
+        energy_minimization_input_file_name_dropdown, energy_minimization_input_topology_file_name_dropdown, energy_minimization_parameter_file_dropdown, energy_minimization_run_input_file_dropdown,
+        nvt_equilibration_input_file_name_dropdown, nvt_equilibration_input_topology_file_name_dropdown, nvt_equilibration_parameter_file_dropdown, nvt_equilibration_run_input_file_dropdown,
+        npt_equilibration_input_file_name_dropdown, npt_equilibration_input_topology_file_name_dropdown, npt_equilibration_parameter_file_dropdown, npt_equilibration_run_input_file_dropdown,
+        prod_md_input_file_name_dropdown, prod_md_input_topology_file_name_dropdown, prod_md_parameter_file_dropdown, prod_md_run_input_file_dropdown, checkpoint_file_dropdown,
+        fix_traj_run_input_file_name_dropdown, make_mol_whole_input_traj_file_name_dropdown, center_protein_input_traj_file_name_dropdown, fit_backbone_input_traj_file_name_dropdown,
+        analysis_structure_file_name_dropdown, analysis_input_traj_file_name_dropdown,
+        trajectory_viewer_structure_file_dropdown, trajectory_viewer_trajectory_file_dropdown,
+        analysis_run_input_file_name_dropdown
+    ]
+    refresh_files = refresh_open_directory(on_file_list_change)
+    gr.on(triggers=[working_directory_file_list_state.change, working_directory_path_state.change],
+          fn=refresh_files, inputs=file_list_inputs, outputs=file_list_outputs)
     working_directory_file_dataframe.select(on_select_file, [], [selected_file_state, selected_structure_file_state, selected_text_file_state, delete_file_button])
     selected_structure_file_state.change(on_selected_structure_file_state_change, selected_structure_file_state, [view_structure_button, structure_viewer_accordion])
     selected_text_file_state.change(on_selected_text_file_state_change, selected_text_file_state, [view_text_file_button, text_file_viewer_accordion])
@@ -3036,6 +3006,14 @@ def protein_md_simulation_tab_content() -> None:
         show_progress_on=[energy_minimization_run_input_file_dropdown, status_markdown])
 
     # NVT equilibration interaction
+    seed_change = nvt_random_seed_slider.change(
+        replica_file_names, nvt_random_seed_slider,
+        [nvt_equilibration_parameter_file_name_textbox, nvt_equilibration_run_input_file_name_textbox,
+         npt_equilibration_parameter_file_name_textbox, npt_equilibration_run_input_file_name_textbox,
+         prod_md_parameter_file_name_textbox, prod_md_run_input_file_name_textbox,
+         make_mol_whole_output_traj_file_name_textbox, center_protein_output_traj_file_name_textbox,
+         fit_backbone_output_traj_file_name_textbox])
+    seed_change.success(refresh_files, file_list_inputs, file_list_outputs)
     nvt_equilibration_parameter_file_button.click(on_generate_nvt_equilibration_mdp_file, [working_directory_path_state, nvt_time_scale_slider, nvt_time_step_slider, nvt_temperature_slider, nvt_equilibration_parameter_file_name_textbox, force_field_dropdown, nvt_random_seed_slider], [working_directory_file_list_state, status_markdown])
     nvt_equilibration_run_input_file_button.click(on_generate_nvt_equilibration_tpr_file, [working_directory_path_state, nvt_equilibration_input_file_name_dropdown, nvt_equilibration_input_topology_file_name_dropdown, nvt_equilibration_parameter_file_dropdown, nvt_equilibration_run_input_file_name_textbox, max_warns_slider, force_field_dropdown], [working_directory_file_list_state, status_markdown])
     nvt_run_event = run_nvt_equilibration_button.click(on_run_nvt_equilibration, [working_directory_path_state, nvt_equilibration_run_input_file_dropdown, mpi_rank_slider, omp_threads_slider, use_gpu, nvt_process_state], [working_directory_file_list_state, status_markdown, nvt_process_state, run_nvt_equilibration_button])
@@ -3058,8 +3036,7 @@ def protein_md_simulation_tab_content() -> None:
          run_npt_equilibration_button, npt_equilibration_timer])
 
     # Production MD interaction
-    prod_md_mdp_type_radio.change(on_change_mdp_type, prod_md_mdp_type_radio, [prod_md_random_seed_textbox, prod_md_parameter_file_name_textbox])
-    prod_md_parameter_file_button.click(on_generate_prod_md_mdp_file, [working_directory_path_state, prod_md_time_scale_slider, prod_md_time_step_slider, prod_md_temperature_slider, prod_md_pressure_slider, prod_md_mdp_type_radio, prod_md_random_seed_textbox, prod_md_parameter_file_name_textbox, force_field_dropdown], [working_directory_file_list_state, status_markdown])
+    prod_md_parameter_file_button.click(on_generate_prod_md_mdp_file, [working_directory_path_state, prod_md_time_scale_slider, prod_md_time_step_slider, prod_md_temperature_slider, prod_md_pressure_slider, prod_md_parameter_file_name_textbox, force_field_dropdown], [working_directory_file_list_state, status_markdown])
     prod_md_run_input_file_button.click(on_generate_prod_md_tpr_file, [working_directory_path_state, prod_md_input_file_name_dropdown, prod_md_input_topology_file_name_dropdown, prod_md_parameter_file_dropdown, prod_md_run_input_file_name_textbox, max_warns_slider, force_field_dropdown], [working_directory_file_list_state, status_markdown])
     prod_run_event = run_prod_md_button.click(on_run_prod_md, [working_directory_path_state, prod_md_run_input_file_dropdown, mpi_rank_slider, omp_threads_slider, use_gpu, prod_md_initial_process_state], [working_directory_file_list_state, status_markdown, prod_md_initial_process_state, run_prod_md_button])
     prod_run_event.then(_process_timer_update, prod_md_initial_process_state,

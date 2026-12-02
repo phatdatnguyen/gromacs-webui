@@ -275,11 +275,11 @@ class BusyFileMutationTests(WorkingDirectoryCase):
         force_field = "AMBER99SB-ILDN"
         if module is protein_workflow:
             production_writer = lambda: module.on_generate_prod_md_mdp_file(
-                self.directory, 1, 0.002, 300, 1.0, "Initial", -1,
+                self.directory, 1, 0.002, 300, 1.0,
                 "prod.mdp", force_field)
         else:
             production_writer = lambda: module.on_generate_prod_md_mdp_file(
-                self.directory, 1, 0.002, 300, 1.0, "Initial", -1,
+                self.directory, 1, 0.002, 300, 1.0,
                 "prod.mdp", False, "ani2x", "Protein", force_field)
         return (
             ("ions.mdp", lambda: module.on_generate_ions_mdp_file(

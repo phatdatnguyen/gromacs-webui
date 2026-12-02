@@ -21,7 +21,7 @@ class MissingParameters(ValueError):
     """Additional files from the same CGenFF export are needed."""
 
     def __init__(self, names: set[str]):
-        super().__init__("Upload the referenced CGenFF files: " + ", ".join(sorted(names)) + ".")
+        super().__init__("Missing files in the CGenFF ZIP: " + ", ".join(sorted(names)) + ".")
 
 
 def check_parameter_size(size: int, total: int) -> None:
@@ -72,15 +72,30 @@ def import_zip(archive: Path, source: Path, companions: Path) -> tuple[str, set[
 
         copy_member(top, source)
         pdb = top.with_suffix(".pdb")
-        if pdb in members:
-            pose = companions / COORDINATES
-            copy_member(pdb, pose)
-            rename_pdb_residues(str(pose))
-        return molecule_text(source, companions, load_include)
+        if pdb not in members:
+            raise ValueError(f"The CGenFF ZIP needs the matching ligand structure {pdb.name} beside {top.name}.")
+        pose = companions / COORDINATES
+        copy_member(pdb, pose)
+        with pose.open() as handle:
+            atom_names = [line[12:16].strip() for line in handle if line.startswith(("ATOM  ", "HETATM"))]
+        rename_pdb_residues(str(pose))
+        return molecule_text(source, companions, load_include, coordinate_atom_names=atom_names)
+
+
+def imported_pose(job: Path) -> str | None:
+    """The public copy of the coordinates from the current archive."""
+    stored = job / COMPANIONS
+    if stored.is_dir() and not stored.is_symlink():
+        for pose in stored.glob("ligand_cgenff*.pdb"):
+            public = job / pose.name
+            if pose.is_file() and not pose.is_symlink() and public.is_file() and not public.is_symlink():
+                return pose.name
+    return None
 
 
 def molecule_text(source: Path, companions: Path,
-                  load_include: Callable[[Path, Path], None] | None = None) -> tuple[str, set[str], bool]:
+                  load_include: Callable[[Path, Path], None] | None = None, *,
+                  coordinate_atom_names: list[str] | None = None) -> tuple[str, set[str], bool]:
     """Keep ligand parameters and interactions, dropping standalone system definitions."""
     lines = []
     missing = set()
@@ -147,7 +162,7 @@ def molecule_text(source: Path, companions: Path,
     section = ""
     molecule = None
     molecule_rows = []
-    atom_indices = []
+    atoms = []
     residues = set()
     system_part = False
     for line in expand(source, set()):
@@ -172,27 +187,29 @@ def molecule_text(source: Path, companions: Path,
                     raise ValueError("The CGenFF topology must define exactly one ligand molecule type.")
                 molecule = fields[0]
             if section == "atoms":
-                if len(fields) < 7 or fields[0] != str(len(atom_indices) + 1):
+                if len(fields) < 7 or fields[0] != str(len(atoms) + 1):
                     raise ValueError("Invalid atom numbering or incomplete CGenFF [ atoms ] row.")
                 residues.add((fields[2], fields[3]))
-                atom_indices.append((fields[0], fields[7] if len(fields) >= 8 else None))
+                atoms.append((fields[0], fields[4], fields[7] if len(fields) >= 8 else None))
                 # Match the canonical residue name used by the ligand PDB uploader.
                 fields[3] = LIGAND_RESNAME
                 comment = line.partition(";")[2].rstrip()
                 line = " ".join(fields) + (f" ;{comment}" if comment else "") + "\n"
         lines.append(line)
-    if not molecule or not atom_indices:
+    if not molecule or not atoms:
         if missing:
             raise MissingParameters(missing)
         raise ValueError("The CGenFF topology has no ligand molecule with an [ atoms ] section.")
     if len(residues) != 1 or (molecule_rows and molecule_rows != [[molecule, "1"]]):
         raise ValueError("The CGenFF export must describe one copy of a single-residue ligand.")
+    if coordinate_atom_names is not None and coordinate_atom_names != [name for _, name, _ in atoms]:
+        raise ValueError("The ligand PDB atoms must match the topology in number, names and order.")
     text = "".join(lines)
     if default_posres:
-        if any(mass is None for _, mass in atom_indices):
+        if any(mass is None for _, _, mass in atoms):
             missing.add("posre.itp")
         else:
-            heavy = [nr for nr, mass in atom_indices if float(mass) > 2.5]
+            heavy = [nr for nr, _, mass in atoms if float(mass) > 2.5]
             restraints = "[ position_restraints ]\n" + "".join(
                 f"{nr} 1 1000 1000 1000\n" for nr in heavy)
             text = text.replace("; WEBUI_CGENFF_HEAVY_ATOM_RESTRAINTS\n", restraints)

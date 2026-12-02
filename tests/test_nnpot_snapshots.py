@@ -384,7 +384,7 @@ class NNPotSnapshotTests(unittest.TestCase):
                     side_effect=write_index), \
                 package_patch, gromacs_patch:
             _, status = complex_workflow.on_generate_prod_md_mdp_file(
-                job.name, 1, 0.001, 300, 1.0, "Initial", -1,
+                job.name, 1, 0.001, 300, 1.0,
                 "md.mdp", True, "ani2x", "Ligand",
                 "AMBER99SB-ILDN", "complex.gro")
 

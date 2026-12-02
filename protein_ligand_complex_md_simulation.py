@@ -568,9 +568,9 @@ def on_file_list_change(working_directory_path: str, protein_structure_file_name
     ligand_topology_files = [f for f in files if f.lower().endswith('.itp') and f != cgenff.MOLECULE]
     ligand_coordinate_files = gro_files
     if ligand_topology_method == "CGenFF":
-        ligand_coordinate_files = structure_files
-        if imported_cgenff:
-            ligand_topology_files = [cgenff.SOURCE, *ligand_topology_files]
+        archive_pose = cgenff.imported_pose(Path(working_directory_path)) if imported_cgenff else None
+        ligand_coordinate_files = [archive_pose] if archive_pose else []
+        ligand_topology_files = [cgenff.SOURCE] if archive_pose else []
     parameter_files = [f for f in files if f.lower().endswith('.mdp')]
     run_input_files = [f for f in files if f.lower().endswith('.tpr')]
     checkpoint_files = [f for f in files if f.lower().endswith('.cpt')]
@@ -595,17 +595,12 @@ def on_file_list_change(working_directory_path: str, protein_structure_file_name
         except (OSError, ValueError):
             pass
 
-    # Update protein topology input file name dropdown
-    if protein_structure_file_name in structure_files:
-        protein_topology_input_file_name_value = protein_structure_file_name
-    else:
-        protein_topology_input_file_name_value = structure_files[0] if structure_files else None
-
-    # Update ligand topology input file name dropdown
-    if ligand_structure_file_name in structure_files:
-        ligand_topology_input_file_name_value = ligand_structure_file_name
-    else:
-        ligand_topology_input_file_name_value = structure_files[0] if structure_files else None
+    # Either upload can arrive first. Only preselect a structure for its own role.
+    protein_topology_input_file_name_value = (protein_structure_file_name
+                                              if protein_structure_file_name in structure_files else None)
+    ligand_pdb_files = [f for f in structure_files if f.lower().endswith(".pdb") and f != protein_structure_file_name]
+    ligand_topology_input_file_name_value = (ligand_structure_file_name
+                                             if ligand_structure_file_name in ligand_pdb_files else None)
     
     # Update merge structure protein input file name dropdown
     if protein_topology_output_file_name in gro_files:
@@ -615,12 +610,7 @@ def on_file_list_change(working_directory_path: str, protein_structure_file_name
     
     # Update merge structure ligand input file name dropdown
     if ligand_topology_method == "CGenFF":
-        merge_structure_ligand_input_file_name_value = (
-            ligand_structure_file_name if ligand_structure_file_name in ligand_coordinate_files else None)
-        if merge_structure_ligand_input_file_name_value is None and imported_cgenff:
-            stored = Path(working_directory_path) / cgenff.COMPANIONS
-            merge_structure_ligand_input_file_name_value = next(
-                (p.name for p in stored.glob("*.pdb") if p.name in ligand_coordinate_files), None)
+        merge_structure_ligand_input_file_name_value = archive_pose
     elif f"{ligand_output_file_name}_GMX.gro" in gro_files:
         merge_structure_ligand_input_file_name_value = f"{ligand_output_file_name}_GMX.gro"
     else:
@@ -634,7 +624,7 @@ def on_file_list_change(working_directory_path: str, protein_structure_file_name
     
     # Update merge topology ligand input file name dropdown
     if ligand_topology_method == "CGenFF":
-        merge_topology_ligand_input_file_name_value = cgenff.SOURCE if imported_cgenff else None
+        merge_topology_ligand_input_file_name_value = cgenff.SOURCE if archive_pose else None
     elif f"{ligand_output_file_name}_GMX.itp" in ligand_topology_files:
         merge_topology_ligand_input_file_name_value = f"{ligand_output_file_name}_GMX.itp"
     else:
@@ -722,24 +712,18 @@ def on_file_list_change(working_directory_path: str, protein_structure_file_name
         nvt_equilibration_input_topology_file_name_value = topology_files[0] if topology_files else None
 
     # Update nvt equilibration parameter file dropdown
-    if nvt_equilibration_parameter_file_name in parameter_files:
-        nvt_equilibration_parameter_file_name_value = nvt_equilibration_parameter_file_name
-    else:
-        nvt_equilibration_parameter_file_name_value = parameter_files[0] if parameter_files else None
+    nvt_equilibration_parameter_file_name_value = select_replica_file(
+        nvt_equilibration_parameter_file_name, parameter_files)
 
     # Update nvt equilibration run input file dropdown
-    if nvt_equilibration_run_input_file_name in run_input_files:
-        nvt_equilibration_run_input_file_name_value = nvt_equilibration_run_input_file_name
-    else:
-        nvt_equilibration_run_input_file_name_value = run_input_files[0] if run_input_files else None
+    nvt_equilibration_run_input_file_name_value = select_replica_file(
+        nvt_equilibration_run_input_file_name, run_input_files)
 
     # Update npt equilibration input file dropdown
     nvt_output_structure = (os.path.splitext(nvt_equilibration_run_input_file_name)[0] + ".gro"
                             if nvt_equilibration_run_input_file_name else "")
-    if nvt_equilibration_run_input_file_name in run_input_files and nvt_output_structure in structure_files:
-        npt_equilibration_input_file_name_value = nvt_output_structure
-    else:
-        npt_equilibration_input_file_name_value = structure_files[0] if structure_files else None
+    npt_equilibration_input_file_name_value = select_replica_file(
+        nvt_output_structure, structure_files)
     
     # Update npt equilibration run input topology file dropdown
     if generate_ions_output_topology_file_name in topology_files:
@@ -748,24 +732,18 @@ def on_file_list_change(working_directory_path: str, protein_structure_file_name
         npt_equilibration_input_topology_file_name_value = topology_files[0] if topology_files else None
     
     # Update npt equilibration parameter file dropdown
-    if npt_equilibration_parameter_file_name in parameter_files:
-        npt_equilibration_parameter_file_name_value = npt_equilibration_parameter_file_name
-    else:
-        npt_equilibration_parameter_file_name_value = parameter_files[0] if parameter_files else None
+    npt_equilibration_parameter_file_name_value = select_replica_file(
+        npt_equilibration_parameter_file_name, parameter_files)
 
     # Update npt equilibration run input file dropdown
-    if npt_equilibration_run_input_file_name in run_input_files:
-        npt_equilibration_run_input_file_name_value = npt_equilibration_run_input_file_name
-    else:
-        npt_equilibration_run_input_file_name_value = run_input_files[0] if run_input_files else None
+    npt_equilibration_run_input_file_name_value = select_replica_file(
+        npt_equilibration_run_input_file_name, run_input_files)
 
     # Update production MD input file dropdown
     npt_output_structure = (os.path.splitext(npt_equilibration_run_input_file_name)[0] + ".gro"
                             if npt_equilibration_run_input_file_name else "")
-    if npt_equilibration_run_input_file_name in run_input_files and npt_output_structure in structure_files:
-        prod_md_input_file_name_value = npt_output_structure
-    else:
-        prod_md_input_file_name_value = structure_files[0] if structure_files else None
+    prod_md_input_file_name_value = select_replica_file(
+        npt_output_structure, structure_files)
     
     # Update production MD run input topology file dropdown
     if generate_ions_output_topology_file_name in topology_files:
@@ -774,16 +752,12 @@ def on_file_list_change(working_directory_path: str, protein_structure_file_name
         prod_md_input_topology_file_name_value = topology_files[0] if topology_files else None
     
     # Update production MD parameter file dropdown
-    if prod_md_parameter_file_name in parameter_files:
-        prod_md_parameter_file_name_value = prod_md_parameter_file_name
-    else:
-        prod_md_parameter_file_name_value = parameter_files[0] if parameter_files else None
+    prod_md_parameter_file_name_value = select_replica_file(
+        prod_md_parameter_file_name, parameter_files)
 
     # Update production MD run input file dropdown
-    if prod_md_run_input_file_name in run_input_files:
-        prod_md_run_input_file_name_value = prod_md_run_input_file_name
-    else:
-        prod_md_run_input_file_name_value = run_input_files[0] if run_input_files else None
+    prod_md_run_input_file_name_value = select_replica_file(
+        prod_md_run_input_file_name, run_input_files)
 
     # Update production MD checkpoint file dropdown
     production_checkpoint = (
@@ -797,30 +771,22 @@ def on_file_list_change(working_directory_path: str, protein_structure_file_name
         prod_md_checkpoint_file_name_value = None
 
     # Update fix trajectory run input file dropdown
-    if prod_md_run_input_file_name in run_input_files:
-        fix_traj_run_input_file_name_value = prod_md_run_input_file_name
-    else:
-        fix_traj_run_input_file_name_value = run_input_files[0] if run_input_files else None
+    fix_traj_run_input_file_name_value = select_replica_file(
+        prod_md_run_input_file_name, run_input_files)
 
     # Update make molecule whole input trajectory file dropdown
     production_trajectory = (os.path.splitext(prod_md_run_input_file_name)[0] + ".xtc"
                              if prod_md_run_input_file_name else "")
-    if prod_md_run_input_file_name in run_input_files and production_trajectory in trajectory_files:
-        make_mol_whole_input_traj_file_name_value = production_trajectory
-    else:
-        make_mol_whole_input_traj_file_name_value = trajectory_files[0] if trajectory_files else None
+    make_mol_whole_input_traj_file_name_value = select_replica_file(
+        production_trajectory, trajectory_files)
 
     # Update center protein input trajectory file dropdown
-    if make_mol_whole_output_traj_file_name in trajectory_files:
-        center_protein_input_traj_file_name_value = make_mol_whole_output_traj_file_name
-    else:
-        center_protein_input_traj_file_name_value = trajectory_files[0] if trajectory_files else None
+    center_protein_input_traj_file_name_value = select_replica_file(
+        make_mol_whole_output_traj_file_name, trajectory_files)
 
     # Update fit backbone input trajectory file dropdown
-    if center_protein_output_traj_file_name in trajectory_files:
-        fit_backbone_input_traj_file_name_value = center_protein_output_traj_file_name
-    else:
-        fit_backbone_input_traj_file_name_value = trajectory_files[0] if trajectory_files else None
+    fit_backbone_input_traj_file_name_value = select_replica_file(
+        center_protein_output_traj_file_name, trajectory_files)
 
     # Analysis writes XVGs and CSVs, triggering this refresh. Keep the user's
     # inputs across exports and pick a matching production set on first open.
@@ -870,7 +836,7 @@ def on_file_list_change(working_directory_path: str, protein_structure_file_name
 
     return file_df, \
         gr.update(choices=structure_files, value=protein_topology_input_file_name_value), \
-        gr.update(choices=structure_files, value=ligand_topology_input_file_name_value), \
+        gr.update(choices=ligand_pdb_files, value=ligand_topology_input_file_name_value), \
         gr.update(choices=gro_files, value=merge_structure_protein_input_file_name_value), \
         gr.update(choices=ligand_coordinate_files, value=merge_structure_ligand_input_file_name_value), \
         gr.update(choices=topology_files, value=merge_topology_protein_input_file_name_value), \
@@ -1232,80 +1198,45 @@ def ligand_topology_controls(method: str) -> tuple[GradioUpdate, GradioUpdate]:
     return gr.update(visible=method == "ACPYPE"), gr.update(visible=method == "CGenFF")
 
 
-def on_upload_cgenff_topology(working_directory_path: str, upload_paths: list[str] | str) -> tuple[list[str], str]:
-    """Save the original export and isolate its companion files from protein includes."""
+def on_upload_cgenff_topology(working_directory_path: str, archive_path: str) -> tuple[list[str], str]:
+    """Import the ligand topology, parameters and matching coordinates from one server ZIP."""
     try:
         job = Path(working_directory_path)
-        paths = [upload_paths] if isinstance(upload_paths, str) else upload_paths
-        uploads = [Path(path) for path in paths or []]
-        tops = [path for path in uploads if path.suffix.lower() == ".top"]
-        archives = [path for path in uploads if path.suffix.lower() == ".zip"]
-        if not uploads or len(tops) > 1 or (archives and len(uploads) != 1):
-            raise ValueError("Select one CGenFF ZIP, or a .top with its referenced .itp or .prm files.")
-        if len({p.name for p in uploads}) != len(uploads):
-            raise ValueError("Two uploaded files have the same name.")
+        if not isinstance(archive_path, str) or Path(archive_path).suffix.lower() != ".zip":
+            raise ValueError("Upload one GROMACS-format ZIP from the CGenFF server.")
         with reserve_working_directory_maintenance(working_directory_path), tempfile.TemporaryDirectory(
                 prefix=".upload_cgenff_", dir=job) as directory:
             stage = Path(directory)
             companions = stage / cgenff.COMPANIONS
             stored = job / cgenff.COMPANIONS
             source = stage / cgenff.SOURCE
-            new_source = bool(archives or tops)
-            if not new_source and not (stored.is_dir() and (job / cgenff.SOURCE).is_file()):
-                raise ValueError("Upload a CGenFF ZIP or .top before adding companion files.")
             if stored.is_symlink() or (job / cgenff.SOURCE).is_symlink():
                 raise ValueError("Unexpected symbolic link at the CGenFF upload destination.")
             companions.mkdir()
-            if not archives:
-                total = 0
-                for upload in uploads:
-                    size = upload.stat().st_size
-                    total += size
-                    cgenff.check_parameter_size(size, total)
-                shutil.copy2(tops[0] if tops else job / cgenff.SOURCE, source)
-            if not new_source:
-                for existing in stored.iterdir():
-                    if existing.is_file() and not existing.is_symlink():
-                        shutil.copy2(existing, companions / existing.name)
-            for path in uploads:
-                if path in tops or path in archives:
-                    continue
-                validate_file_name(path.name)
-                if path.suffix.lower() not in {".itp", ".prm"}:
-                    raise ValueError(f"Unsupported CGenFF companion: {path.name}")
-                shutil.copy2(path, companions / path.name)
-            try:
-                if archives:
-                    _, missing, generated_restraints = cgenff.import_zip(archives[0], source, companions)
-                else:
-                    _, missing, generated_restraints = cgenff.molecule_text(source, companions)
-                if missing:
-                    raise cgenff.MissingParameters(missing)
-                status = "CGenFF topology saved as ligand.top."
-                if generated_restraints:
-                    status += " Restrained equilibration will use ligand heavy-atom restraints of 1000 kJ/mol/nm²."
-                color = "green"
-            except cgenff.MissingParameters as exc:
-                status = f"CGenFF topology saved as ligand.top. {exc}"
-                color = "orange"
+            _, missing, generated_restraints = cgenff.import_zip(Path(archive_path), source, companions)
+            if missing:
+                raise cgenff.MissingParameters(missing)
+            status = "CGenFF topology saved as ligand.top."
+            if generated_restraints:
+                status += " Restrained equilibration will use ligand heavy-atom restraints of 1000 kJ/mol/nm²."
+            color = "green"
             outputs = [(str(source), str(job / cgenff.SOURCE)), (str(companions), str(stored))]
-            if archives and (companions / cgenff.COORDINATES).is_file():
-                # Replace only our own previous copy. A user can upload or edit
-                # a docked pose under any PDB filename, including this default.
-                destination = job / cgenff.COORDINATES
-                index = 1
-                while os.path.lexists(destination):
-                    previous = stored / destination.name
-                    if (not destination.is_symlink() and destination.is_file() and previous.is_file()
-                            and filecmp.cmp(destination, previous, shallow=False)):
-                        break
-                    index += 1
-                    destination = job / f"{Path(cgenff.COORDINATES).stem}_{index}.pdb"
-                archived_pose = (companions / cgenff.COORDINATES).rename(companions / destination.name)
-                pose = stage / destination.name
-                shutil.copy2(archived_pose, pose)
-                outputs.append((str(pose), str(destination)))
-                status += f" Archive coordinates are available as {pose.name}."
+            # Replace only our own previous copy. A user can upload or edit
+            # a docked pose under any PDB filename, including this default.
+            destination = job / cgenff.COORDINATES
+            index = 1
+            while os.path.lexists(destination):
+                previous = stored / destination.name
+                if (not destination.is_symlink() and destination.is_file() and previous.is_file()
+                        and filecmp.cmp(destination, previous, shallow=False)):
+                    break
+                index += 1
+                destination = job / f"{Path(cgenff.COORDINATES).stem}_{index}.pdb"
+            archived_pose = (companions / cgenff.COORDINATES).rename(companions / destination.name)
+            pose = stage / destination.name
+            shutil.copy2(archived_pose, pose)
+            outputs.append((str(pose), str(destination)))
+            status += f" Archive coordinates are available as {pose.name}."
             _publish_staged_files(outputs)
     except Exception as exc:
         status, color = f"Error uploading CGenFF topology! {exc}", "red"
@@ -1313,15 +1244,21 @@ def on_upload_cgenff_topology(working_directory_path: str, upload_paths: list[st
 
 
 @contextmanager
-def _ligand_merge_inputs(job: Path, topology: str | None, coordinates: str | None, *, for_topology: bool):
+def _ligand_merge_inputs(job: Path, topology: str | None, coordinates: str | None):
     """Prepare the ligand include and coordinates without changing the uploaded files."""
     with tempfile.TemporaryDirectory(prefix=".ligand_merge_", dir=job) as directory:
         stage = Path(directory)
         itp = job / topology if topology else None
         gro = job / coordinates if coordinates else None
         if topology == cgenff.SOURCE:
+            pose = cgenff.imported_pose(job)
+            if not pose or (coordinates and coordinates != pose):
+                raise ValueError("Upload the CGenFF ZIP and select its ligand coordinates for the merge.")
+            if not filecmp.cmp(job / pose, job / cgenff.COMPANIONS / pose, shallow=False):
+                raise ValueError("The imported ligand coordinates were edited. Upload the CGenFF ZIP again.")
+            gro = job / pose
             text, missing, _ = cgenff.molecule_text(itp, job / cgenff.COMPANIONS)
-            if missing and for_topology:
+            if missing:
                 raise cgenff.MissingParameters(missing)
             itp = stage / cgenff.MOLECULE
             itp.write_text(text, encoding="utf-8")
@@ -1341,6 +1278,8 @@ def on_generate_ligand_topology(working_directory_path: str, ligand_input_file_n
                                 protein_force_field: str = "AMBER99SB-ILDN") -> tuple[list[str], str]:
     """Run acpype to parameterise the ligand with GAFF."""
     try:
+        if not ligand_input_file_name:
+            raise ValueError("Upload or select the ligand PDB for ACPYPE.")
         _validate_gaff_amber_compatibility(protein_force_field)
         with reserve_working_directory_maintenance(working_directory_path), \
                 tempfile.TemporaryDirectory(
@@ -1417,9 +1356,11 @@ def on_merge_structures(working_directory_path: str, protein_input_file: str, li
                         ligand_topology_file: str | None = None) -> tuple[list[str], str]:
     """Combine protein and ligand coordinates into one complex structure."""
     try:
+        if not ligand_input_file and ligand_topology_file != cgenff.SOURCE:
+            raise ValueError("Generate the ACPYPE ligand coordinates or upload the CGenFF GROMACS ZIP.")
         job = Path(working_directory_path).resolve()
         with reserve_working_directory_maintenance(working_directory_path), _ligand_merge_inputs(
-                job, ligand_topology_file, ligand_input_file, for_topology=False) as (_, itp, gro):
+                job, ligand_topology_file, ligand_input_file) as (_, itp, gro):
             warnings = merge_protein_ligand_structures(
                 str(job / protein_input_file), gro, str(job / output_file), itp)
 
@@ -1443,7 +1384,7 @@ def on_merge_topologies(working_directory_path: str, protein_input_file: str, li
         job = Path(working_directory_path).resolve()
         protein = str(job / protein_input_file)
         with reserve_working_directory_maintenance(working_directory_path), _ligand_merge_inputs(
-                job, ligand_input_file, ligand_structure_file, for_topology=True) as (stage, itp, gro):
+                job, ligand_input_file, ligand_structure_file) as (stage, itp, gro):
             if ligand_input_file == cgenff.SOURCE:
                 if (not is_charmm_force_field(protein_force_field)
                         or get_topology_force_field_family(protein) != "CHARMM"):
@@ -1804,7 +1745,7 @@ def on_run_energy_minimization(working_directory_path: str, run_input_file_name:
 def on_generate_nvt_equilibration_mdp_file(working_directory_path: str, time_scale: float, time_step: float,
                                            temperature: float, parameter_file_name: str,
                                            force_field: str,
-                                           random_seed: int = -1) -> tuple[list[str], str]:
+                                           random_seed: int = 0) -> tuple[list[str], str]:
     """Write the restrained NVT equilibration MDP."""
     try:
         time_step = _validate_standard_time_step(time_step)
@@ -2208,20 +2149,15 @@ def on_toggle_nnpot(nnpot_active: bool, nnpot_model_name: str = "ani2x",
              "MD parameter file. NNP bonds are unconstrained, so the time step "
              "is limited to 1 fs.</span>"), time_step_update)
 
-def on_change_mdp_type(prod_md_mdp_type_radio: str) -> tuple[GradioUpdate, str]:
-    """Switch the production MDP between an initial run and a continuation."""
-    if prod_md_mdp_type_radio=="Initial":
-        return gr.update(visible=False), "md_initial.mdp"
-    else:
-        return gr.update(visible=False), "md_continue.mdp"
-
 def on_generate_prod_md_mdp_file(working_directory_path: str, time_scale: float, time_step: float,
-                                 temperature: float, pressure: float, mdp_type: str, random_seed: int,
+                                 temperature: float, pressure: float,
                                  parameter_file_name: str, nnpot_active: bool, nnpot_model_name: str,
                                  nnpot_input_group: str, force_field: str,
                                  input_structure_file_name: str | None = None) -> tuple[list[str], str]:
     """Write the production MD MDP, building the neural potential if requested."""
     try:
+        if not parameter_file_name:
+            raise ValueError("Enter a filename for the production MDP.")
         time_step = _validate_standard_time_step(time_step)
         if (nnpot_active
                 and time_step > MAX_NNPOT_TIME_STEP_PS + 1.0e-12):
@@ -2233,9 +2169,6 @@ def on_generate_prod_md_mdp_file(working_directory_path: str, time_scale: float,
     except Exception as exc:
         status = "Error generating production MD parameter file!\n" + str(exc)
         return get_files_in_working_directory(working_directory_path), "<span style='color:red;'>" + status + "</span>"
-
-    if parameter_file_name is None or str(parameter_file_name).strip() == "":
-        parameter_file_name = "md_initial.mdp" if mdp_type == "Initial" else "md_continue.mdp"
 
     input_structure_path = None
     if nnpot_active:
@@ -2298,7 +2231,7 @@ def on_generate_prod_md_mdp_file(working_directory_path: str, time_scale: float,
                 nnpot_modelfile_path = snapshot_nnpot_model_for_job(
                     working_directory_path, nnpot_model_name,
                     shared_nnpot_model_path)
-            file_content = get_default_prod_md_mdp_file_content(time_scale_ps=time_scale*1000, time_step_ps=time_step, temperature=temperature, pressure=pressure, mdp_type=mdp_type, random_seed=random_seed, with_ligand=True, nnpot_active=nnpot_active, nnpot_modelfile_path=nnpot_modelfile_path, nnpot_input_group=(NNPOT_INPUT_GROUP_NAME if nnpot_active else nnpot_input_group), nnpot_model_name=nnpot_model_name, force_field=force_field)
+            file_content = get_default_prod_md_mdp_file_content(time_scale_ps=time_scale*1000, time_step_ps=time_step, temperature=temperature, pressure=pressure, with_ligand=True, nnpot_active=nnpot_active, nnpot_modelfile_path=nnpot_modelfile_path, nnpot_input_group=(NNPOT_INPUT_GROUP_NAME if nnpot_active else nnpot_input_group), nnpot_model_name=nnpot_model_name, force_field=force_field)
             if nnpot_active:
                 index_file_name = get_nnpot_index_file_name(parameter_file_name)
                 index_file_path = os.path.join(
@@ -3947,19 +3880,10 @@ def protein_ligand_complex_md_simulation_tab_content() -> None:
                             value=is_gromacs_cuda_gpu_available())
                 with gr.Row():
                     with gr.Column(scale=1):
-                        with gr.Accordion(label="Upload Protein Structure", open=True):
+                        with gr.Accordion(label="Generate Protein Topology", open=False):
                             with gr.Row():
                                 protein_structure_file_name_textbox = gr.Textbox(label="Protein File Name", value="protein.pdb")
                                 protein_structure_file = gr.File(label="Upload Protein Structure File", file_types=['.pdb'], interactive=False)
-                    with gr.Column(scale=1):
-                        with gr.Accordion(label="Upload Ligand Structure", open=True):
-                            with gr.Row():
-                                ligand_structure_file_name_textbox = gr.Textbox(label="Ligand File Name", value="ligand.pdb")
-                                ligand_residue_name_textbox = gr.Textbox(label="Ligand Residue Name (in the uploaded file)", value=LIGAND_RESNAME)
-                                ligand_structure_file = gr.File(label="Upload Ligand Structure File", file_types=['.pdb'], interactive=False)
-                with gr.Row():
-                    with gr.Column(scale=1):
-                        with gr.Accordion(label="Generate Protein Topology", open=False):
                             with gr.Row():
                                 with gr.Column():
                                     protein_topology_input_file_name_dropdown = gr.Dropdown(label="Input File Name", choices=[], value=None)
@@ -3976,21 +3900,24 @@ def protein_ligand_complex_md_simulation_tab_content() -> None:
                         with gr.Accordion(label="Generate Ligand Topology", open=False):
                             ligand_topology_method_radio = gr.Radio(
                                 ["ACPYPE", "CGenFF"], value="ACPYPE", label="Topology method")
-                            with gr.Row() as acpype_controls:
-                                with gr.Column():
-                                    ligand_topology_input_file_name_dropdown = gr.Dropdown(label="Input File Name", choices=[], value=None)
-                                    ligand_output_file_name_textbox = gr.Textbox(label="Output File Name", value="ligand")
-                                    ligand_charge_slider = gr.Slider(label="Ligand Charge", minimum=-3, maximum=3, value=0, step=1)
-                                    ligand_charge_model_dropdown = gr.Dropdown(label="Charge Model", choices=[("AM1-BCC charges", "bcc"), ("AM1 Mulliken", "gas")], value="bcc")
-                                    ligand_force_field_dropdown = gr.Dropdown(label="Ligand Force Field", choices=[("GAFF1", "gaff"), ("GAFF2", "gaff2")], value="gaff")
-                                    generate_ligand_topology_button = gr.Button(value="Generate Topology")
-                                    gr.Markdown("GAFF is an AMBER-family force field. Pairing it with a CHARMM protein force field is inconsistent; CGenFF is the CHARMM-compatible choice for ligands.")
+                            with gr.Column() as acpype_controls:
+                                with gr.Row():
+                                    ligand_structure_file_name_textbox = gr.Textbox(label="Ligand File Name", value="ligand.pdb")
+                                    ligand_residue_name_textbox = gr.Textbox(label="Ligand Residue Name (in the uploaded file)", value=LIGAND_RESNAME)
+                                    ligand_structure_file = gr.File(label="Upload Ligand Structure File", file_types=['.pdb'], interactive=False)
+                                ligand_topology_input_file_name_dropdown = gr.Dropdown(label="Input File Name", choices=[], value=None)
+                                ligand_output_file_name_textbox = gr.Textbox(label="Output File Name", value="ligand")
+                                ligand_charge_slider = gr.Slider(label="Ligand Charge", minimum=-3, maximum=3, value=0, step=1)
+                                ligand_charge_model_dropdown = gr.Dropdown(label="Charge Model", choices=[("AM1-BCC charges", "bcc"), ("AM1 Mulliken", "gas")], value="bcc")
+                                ligand_force_field_dropdown = gr.Dropdown(label="Ligand Force Field", choices=[("GAFF1", "gaff"), ("GAFF2", "gaff2")], value="gaff")
+                                generate_ligand_topology_button = gr.Button(value="Generate Topology")
+                                gr.Markdown("GAFF is an AMBER-family force field. Pairing it with a CHARMM protein force field is inconsistent; CGenFF is the CHARMM-compatible choice for ligands.")
                             with gr.Row(visible=False) as cgenff_controls:
                                 cgenff_upload = gr.UploadButton(
-                                    "Upload CGenFF ZIP or topology files", type="filepath",
-                                    file_count="multiple", file_types=[".zip", ".top", ".itp", ".prm"],
+                                    "Upload CGenFF GROMACS ZIP", type="filepath",
+                                    file_count="single", file_types=[".zip"],
                                     interactive=False)
-                with gr.Accordion(label="Merge Structures and Topolopies", open=False):
+                with gr.Accordion(label="Merge Structures and Topologies", open=False):
                     with gr.Row():
                         with gr.Column():
                             merge_structures_protein_input_file_name_dropdown = gr.Dropdown(label="Protein Structure File Name", choices=[], value=None)
@@ -4103,10 +4030,10 @@ def protein_ligand_complex_md_simulation_tab_content() -> None:
                                 with gr.Column():
                                     nvt_random_seed_slider = gr.Slider(
                                         label="Initial Velocity Random Seed (gen-seed)",
-                                        info="Use a different explicit seed for each independent replica; -1 selects an automatic seed. Regenerate the NVT run input after changing it.",
+                                        info="Choose a seed for the NVT velocities and replica filenames. Use -1 for automatic velocities. Generate a new NVT parameter file and run input for each replica.",
                                         minimum=-1, maximum=2_147_483_647,
-                                        value=-1, step=1, precision=0)
-                                    nvt_equilibration_parameter_file_name_textbox = gr.Textbox(label="Parameter File Name", value="nvt.mdp")
+                                        value=0, step=1, precision=0)
+                                    nvt_equilibration_parameter_file_name_textbox = gr.Textbox(label="Parameter File Name", value="nvt_0.mdp")
                                     nvt_equilibration_parameter_file_button = gr.Button(value="Generate Parameter File")
                     with gr.Row():
                         with gr.Column():    
@@ -4118,7 +4045,7 @@ def protein_ligand_complex_md_simulation_tab_content() -> None:
                                     nvt_equilibration_input_topology_file_name_dropdown = gr.Dropdown(label="Input Topology File Name", choices=[], value=None)
                                 with gr.Column():
                                     nvt_equilibration_parameter_file_dropdown = gr.Dropdown(label="Parameter File Name", choices=[], value=None)
-                                    nvt_equilibration_run_input_file_name_textbox = gr.Textbox(label="Run Input File Name", value="nvt.tpr")
+                                    nvt_equilibration_run_input_file_name_textbox = gr.Textbox(label="Run Input File Name", value="nvt_0.tpr")
                                     nvt_equilibration_run_input_file_button = gr.Button(value="Generate Run Input File")
                     with gr.Row():
                         with gr.Column():    
@@ -4143,7 +4070,7 @@ def protein_ligand_complex_md_simulation_tab_content() -> None:
                                     npt_temperature_slider = gr.Slider(label="Target Temperature (K)", minimum=100, maximum=500, value=300, step=10)
                                     npt_pressure_slider = gr.Slider(label="Pressure (bar)", minimum=0.1, maximum=10, value=1, step=0.1)
                                 with gr.Column():
-                                    npt_equilibration_parameter_file_name_textbox = gr.Textbox(label="Parameter File Name", value="npt.mdp")
+                                    npt_equilibration_parameter_file_name_textbox = gr.Textbox(label="Parameter File Name", value="npt_0.mdp")
                                     npt_equilibration_parameter_file_button = gr.Button(value="Generate Parameter File")
                     with gr.Row():
                         with gr.Column():    
@@ -4155,7 +4082,7 @@ def protein_ligand_complex_md_simulation_tab_content() -> None:
                                     npt_equilibration_input_topology_file_name_dropdown = gr.Dropdown(label="Input Topology File Name", choices=[], value=None)
                                 with gr.Column():
                                     npt_equilibration_parameter_file_dropdown = gr.Dropdown(label="Parameter File Name", choices=[], value=None)
-                                    npt_equilibration_run_input_file_name_textbox = gr.Textbox(label="Run Input File Name", value="npt.tpr")
+                                    npt_equilibration_run_input_file_name_textbox = gr.Textbox(label="Run Input File Name", value="npt_0.tpr")
                                     npt_equilibration_run_input_file_button = gr.Button(value="Generate Run Input File")
                     with gr.Row():
                         with gr.Column():    
@@ -4195,9 +4122,7 @@ def protein_ligand_complex_md_simulation_tab_content() -> None:
                                                   "structure below."),
                                         )
                                 with gr.Column():
-                                    prod_md_mdp_type_radio = gr.Radio(label="Initial or continuation", choices=["Initial", "Continuation"], value="Initial")
-                                    prod_md_random_seed_textbox = gr.Textbox(label="Random seed", value="0", visible=False)
-                                    prod_md_parameter_file_name_textbox = gr.Textbox(label="Parameter File Name", value="md_initial.mdp")
+                                    prod_md_parameter_file_name_textbox = gr.Textbox(label="Parameter File Name", value="md_0.mdp")
                                     prod_md_parameter_file_button = gr.Button(value="Generate Parameter File")                                    
                     with gr.Row():
                         with gr.Column():
@@ -4209,7 +4134,7 @@ def protein_ligand_complex_md_simulation_tab_content() -> None:
                                     prod_md_input_topology_file_name_dropdown = gr.Dropdown(label="Input Topology File Name", choices=[], value=None)
                                 with gr.Column():
                                     prod_md_parameter_file_dropdown = gr.Dropdown(label="Parameter File Name", choices=[], value=None)
-                                    prod_md_run_input_file_name_textbox = gr.Textbox(label="Run Input File Name", value="md.tpr")
+                                    prod_md_run_input_file_name_textbox = gr.Textbox(label="Run Input File Name", value="md_0.tpr")
                                     prod_md_run_input_file_button = gr.Button(value="Generate Run Input File")
                     with gr.Row():
                         with gr.Column():    
@@ -4239,19 +4164,19 @@ def protein_ligand_complex_md_simulation_tab_content() -> None:
                                 gr.Markdown("***Make molecules whole and wrap solvent***")
                             with gr.Row():   
                                 make_mol_whole_input_traj_file_name_dropdown = gr.Dropdown(label="Input Trajectory File Name", choices=[], value=None)
-                                make_mol_whole_output_traj_file_name_textbox = gr.Textbox(label="Output Trajectory File Name", value="md_whole.xtc")
+                                make_mol_whole_output_traj_file_name_textbox = gr.Textbox(label="Output Trajectory File Name", value="md_0_whole.xtc")
                                 make_mol_whole_button = gr.Button("Run")
                             with gr.Row():
                                 gr.Markdown("***Cluster and center the protein–ligand complex***")
                             with gr.Row():    
                                 center_protein_input_traj_file_name_dropdown = gr.Dropdown(label="Input Trajectory File Name", choices=[], value=None)
-                                center_protein_output_traj_file_name_textbox = gr.Textbox(label="Output Trajectory File Name", value="md_center.xtc")  
+                                center_protein_output_traj_file_name_textbox = gr.Textbox(label="Output Trajectory File Name", value="md_0_center.xtc")
                                 center_protein_button = gr.Button("Run")
                             with gr.Row():
                                 gr.Markdown("***Fit to protein backbone***")
                             with gr.Row():     
                                 fit_backbone_input_traj_file_name_dropdown = gr.Dropdown(label="Input Trajectory File Name", choices=[], value=None)   
-                                fit_backbone_output_traj_file_name_textbox = gr.Textbox(label="Output Trajectory File Name", value="md_fit.xtc")
+                                fit_backbone_output_traj_file_name_textbox = gr.Textbox(label="Output Trajectory File Name", value="md_0_fit.xtc")
                                 fit_backbone_button = gr.Button("Run")
                 with gr.Accordion(label="MD Trajectory Analysis", open=False):
                     # Shared inputs on the left, one collapsible block per analysis on
@@ -4451,32 +4376,37 @@ def protein_ligand_complex_md_simulation_tab_content() -> None:
                        analysis_run_input_file_name_dropdown, mmpbsa_input_topology_file_name_dropdown]
     gr.on(triggers=[component.input for component in analysis_inputs], fn=on_select_analysis_inputs,
           inputs=[working_directory_path_state, *analysis_inputs], outputs=selected_analysis_inputs_state)
-    gr.on(triggers=[working_directory_file_list_state.change, working_directory_path_state.change,
-                    ligand_topology_method_radio.change],
-          fn=on_file_list_change, inputs=[working_directory_path_state,
-                                                                   protein_structure_file_name_textbox, ligand_structure_file_name_textbox, protein_topology_output_file_name_textbox, ligand_output_file_name_textbox, protein_topology_output_topology_file_name_textbox,
-                                                                   merge_structures_output_file_name_textbox, box_output_file_name_textbox, merge_topologies_output_file_name_textbox,
-                                                                   solvation_output_file_name_textbox, solvation_output_topology_file_name_textbox,
-                                                                   generate_ions_parameter_file_name_textbox, generate_ions_run_input_file_name_textbox, generate_ions_output_file_name_textbox, generate_ions_output_topology_file_name_textbox,
-                                                                   energy_minimization_parameter_file_name_textbox, energy_minimization_run_input_file_name_textbox,
-                                                                   nvt_equilibration_parameter_file_name_textbox, nvt_equilibration_run_input_file_name_textbox,
-                                                                   npt_equilibration_parameter_file_name_textbox, npt_equilibration_run_input_file_name_textbox,
-                                                                   prod_md_parameter_file_name_textbox, prod_md_run_input_file_name_textbox,
-                                                                   make_mol_whole_output_traj_file_name_textbox, center_protein_output_traj_file_name_textbox, fit_backbone_output_traj_file_name_textbox,
-                                                                   selected_analysis_inputs_state, ligand_topology_method_radio],
-                                             outputs=[working_directory_file_dataframe, protein_topology_input_file_name_dropdown, ligand_topology_input_file_name_dropdown,
-                                              merge_structures_protein_input_file_name_dropdown, merge_structures_ligand_input_file_name_dropdown, merge_topologies_protein_input_file_name_dropdown, merge_topologies_ligand_input_file_name_dropdown,
-                                              box_input_file_name_dropdown, solvation_input_file_name_dropdown, solvation_input_topology_file_name_dropdown,
-                                              generate_ions_input_file_name_dropdown, generate_ions_input_topology_file_name_dropdown, generate_ions_parameter_file_dropdown, generate_ions_run_input_file_dropdown,
-                                              energy_minimization_input_file_name_dropdown, energy_minimization_input_topology_file_name_dropdown, energy_minimization_parameter_file_dropdown, energy_minimization_run_input_file_dropdown,
-                                              nvt_equilibration_input_file_name_dropdown, nvt_equilibration_input_topology_file_name_dropdown, nvt_equilibration_parameter_file_dropdown, nvt_equilibration_run_input_file_dropdown,
-                                              npt_equilibration_input_file_name_dropdown, npt_equilibration_input_topology_file_name_dropdown, npt_equilibration_parameter_file_dropdown, npt_equilibration_run_input_file_dropdown,
-                                              prod_md_input_file_name_dropdown, prod_md_input_topology_file_name_dropdown, prod_md_parameter_file_dropdown, prod_md_run_input_file_dropdown, checkpoint_file_dropdown,
-                                              fix_traj_run_input_file_name_dropdown, make_mol_whole_input_traj_file_name_dropdown, center_protein_input_traj_file_name_dropdown, fit_backbone_input_traj_file_name_dropdown,
-                                              analysis_structure_file_name_dropdown, analysis_input_traj_file_name_dropdown,
-                                              trajectory_viewer_structure_file_dropdown, trajectory_viewer_trajectory_file_dropdown,
-                                              analysis_run_input_file_name_dropdown, mmpbsa_input_topology_file_name_dropdown,
-                                              mmpbsa_results_file_name_dropdown])
+    file_list_inputs = [
+        working_directory_path_state,
+        protein_structure_file_name_textbox, ligand_structure_file_name_textbox, protein_topology_output_file_name_textbox, ligand_output_file_name_textbox, protein_topology_output_topology_file_name_textbox,
+        merge_structures_output_file_name_textbox, box_output_file_name_textbox, merge_topologies_output_file_name_textbox,
+        solvation_output_file_name_textbox, solvation_output_topology_file_name_textbox,
+        generate_ions_parameter_file_name_textbox, generate_ions_run_input_file_name_textbox, generate_ions_output_file_name_textbox, generate_ions_output_topology_file_name_textbox,
+        energy_minimization_parameter_file_name_textbox, energy_minimization_run_input_file_name_textbox,
+        nvt_equilibration_parameter_file_name_textbox, nvt_equilibration_run_input_file_name_textbox,
+        npt_equilibration_parameter_file_name_textbox, npt_equilibration_run_input_file_name_textbox,
+        prod_md_parameter_file_name_textbox, prod_md_run_input_file_name_textbox,
+        make_mol_whole_output_traj_file_name_textbox, center_protein_output_traj_file_name_textbox, fit_backbone_output_traj_file_name_textbox,
+        selected_analysis_inputs_state, ligand_topology_method_radio
+    ]
+    file_list_outputs = [
+        working_directory_file_dataframe, protein_topology_input_file_name_dropdown, ligand_topology_input_file_name_dropdown,
+        merge_structures_protein_input_file_name_dropdown, merge_structures_ligand_input_file_name_dropdown, merge_topologies_protein_input_file_name_dropdown, merge_topologies_ligand_input_file_name_dropdown,
+        box_input_file_name_dropdown, solvation_input_file_name_dropdown, solvation_input_topology_file_name_dropdown,
+        generate_ions_input_file_name_dropdown, generate_ions_input_topology_file_name_dropdown, generate_ions_parameter_file_dropdown, generate_ions_run_input_file_dropdown,
+        energy_minimization_input_file_name_dropdown, energy_minimization_input_topology_file_name_dropdown, energy_minimization_parameter_file_dropdown, energy_minimization_run_input_file_dropdown,
+        nvt_equilibration_input_file_name_dropdown, nvt_equilibration_input_topology_file_name_dropdown, nvt_equilibration_parameter_file_dropdown, nvt_equilibration_run_input_file_dropdown,
+        npt_equilibration_input_file_name_dropdown, npt_equilibration_input_topology_file_name_dropdown, npt_equilibration_parameter_file_dropdown, npt_equilibration_run_input_file_dropdown,
+        prod_md_input_file_name_dropdown, prod_md_input_topology_file_name_dropdown, prod_md_parameter_file_dropdown, prod_md_run_input_file_dropdown, checkpoint_file_dropdown,
+        fix_traj_run_input_file_name_dropdown, make_mol_whole_input_traj_file_name_dropdown, center_protein_input_traj_file_name_dropdown, fit_backbone_input_traj_file_name_dropdown,
+        analysis_structure_file_name_dropdown, analysis_input_traj_file_name_dropdown,
+        trajectory_viewer_structure_file_dropdown, trajectory_viewer_trajectory_file_dropdown,
+        analysis_run_input_file_name_dropdown, mmpbsa_input_topology_file_name_dropdown,
+        mmpbsa_results_file_name_dropdown
+    ]
+    refresh_files = refresh_open_directory(on_file_list_change)
+    gr.on(triggers=[working_directory_file_list_state.change, working_directory_path_state.change, ligand_topology_method_radio.change],
+          fn=refresh_files, inputs=file_list_inputs, outputs=file_list_outputs)
     working_directory_file_dataframe.select(on_select_file, [], [selected_file_state, selected_structure_file_state, selected_text_file_state, delete_file_button])
     selected_structure_file_state.change(on_selected_structure_file_state_change, selected_structure_file_state, [view_structure_button, structure_viewer_accordion])
     selected_text_file_state.change(on_selected_text_file_state_change, selected_text_file_state, [view_text_file_button, text_file_viewer_accordion])
@@ -4537,6 +4467,14 @@ def protein_ligand_complex_md_simulation_tab_content() -> None:
         show_progress_on=[energy_minimization_run_input_file_dropdown, status_markdown])
 
     # NVT equilibration interaction
+    seed_change = nvt_random_seed_slider.change(
+        replica_file_names, nvt_random_seed_slider,
+        [nvt_equilibration_parameter_file_name_textbox, nvt_equilibration_run_input_file_name_textbox,
+         npt_equilibration_parameter_file_name_textbox, npt_equilibration_run_input_file_name_textbox,
+         prod_md_parameter_file_name_textbox, prod_md_run_input_file_name_textbox,
+         make_mol_whole_output_traj_file_name_textbox, center_protein_output_traj_file_name_textbox,
+         fit_backbone_output_traj_file_name_textbox])
+    seed_change.success(refresh_files, file_list_inputs, file_list_outputs)
     nvt_equilibration_parameter_file_button.click(on_generate_nvt_equilibration_mdp_file, [working_directory_path_state, nvt_time_scale_slider, nvt_time_step_slider, nvt_temperature_slider, nvt_equilibration_parameter_file_name_textbox, protein_force_field_dropdown, nvt_random_seed_slider], [working_directory_file_list_state, status_markdown])
     nvt_equilibration_run_input_file_button.click(on_generate_nvt_equilibration_tpr_file, [working_directory_path_state, nvt_equilibration_input_file_name_dropdown, nvt_equilibration_input_topology_file_name_dropdown, nvt_equilibration_parameter_file_dropdown, nvt_equilibration_run_input_file_name_textbox, max_warns_slider, protein_force_field_dropdown], [working_directory_file_list_state, status_markdown])
     nvt_run_event = run_nvt_equilibration_button.click(on_run_nvt_equilibration, [working_directory_path_state, nvt_equilibration_run_input_file_dropdown, mpi_rank_slider, omp_threads_slider, use_gpu, nvt_process_state], [working_directory_file_list_state, status_markdown, nvt_process_state, run_nvt_equilibration_button])
@@ -4559,10 +4497,9 @@ def protein_ligand_complex_md_simulation_tab_content() -> None:
          run_npt_equilibration_button, npt_equilibration_timer])
 
     # Production MD interaction
-    prod_md_mdp_type_radio.change(on_change_mdp_type, prod_md_mdp_type_radio, [prod_md_random_seed_textbox, prod_md_parameter_file_name_textbox])
     prod_md_nnpot_active_checkbox.change(on_toggle_nnpot, [prod_md_nnpot_active_checkbox, prod_md_nnpot_model_dropdown, prod_md_time_step_slider], [status_markdown, prod_md_time_step_slider])
     prod_md_nnpot_model_dropdown.change(on_toggle_nnpot, [prod_md_nnpot_active_checkbox, prod_md_nnpot_model_dropdown, prod_md_time_step_slider], [status_markdown, prod_md_time_step_slider])
-    prod_md_parameter_file_button.click(on_generate_prod_md_mdp_file, [working_directory_path_state, prod_md_time_scale_slider, prod_md_time_step_slider, prod_md_temperature_slider, prod_md_pressure_slider, prod_md_mdp_type_radio, prod_md_random_seed_textbox, prod_md_parameter_file_name_textbox, prod_md_nnpot_active_checkbox, prod_md_nnpot_model_dropdown, prod_md_nnpot_input_group_dropdown, protein_force_field_dropdown, prod_md_input_file_name_dropdown], [working_directory_file_list_state, status_markdown])
+    prod_md_parameter_file_button.click(on_generate_prod_md_mdp_file, [working_directory_path_state, prod_md_time_scale_slider, prod_md_time_step_slider, prod_md_temperature_slider, prod_md_pressure_slider, prod_md_parameter_file_name_textbox, prod_md_nnpot_active_checkbox, prod_md_nnpot_model_dropdown, prod_md_nnpot_input_group_dropdown, protein_force_field_dropdown, prod_md_input_file_name_dropdown], [working_directory_file_list_state, status_markdown])
     prod_md_run_input_file_button.click(on_generate_prod_md_tpr_file, [working_directory_path_state, prod_md_input_file_name_dropdown, prod_md_input_topology_file_name_dropdown, prod_md_parameter_file_dropdown, prod_md_run_input_file_name_textbox, max_warns_slider, protein_force_field_dropdown, use_gpu], [working_directory_file_list_state, status_markdown])
     prod_run_event = run_prod_md_button.click(on_run_prod_md, [working_directory_path_state, prod_md_run_input_file_dropdown, mpi_rank_slider, omp_threads_slider, prod_md_nnpot_active_checkbox, use_gpu, prod_md_initial_process_state], [working_directory_file_list_state, status_markdown, prod_md_initial_process_state, run_prod_md_button])
     prod_run_event.then(_process_timer_update, prod_md_initial_process_state,

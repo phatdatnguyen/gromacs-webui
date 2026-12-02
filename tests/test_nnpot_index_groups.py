@@ -323,7 +323,7 @@ class NNPotMdpAndIndexHandlerTests(WorkingDirectoryTestCase):
                     "index_side_effect", self._write_generated_index)) as generate:
             result = complex_workflow.on_generate_prod_md_mdp_file(
                 self.working_directory_path, 1, 0.001, 300, 1.0,
-                "Initial", -1, "md.mdp", True, "ani2x",
+                "md.mdp", True, "ani2x",
                 "Ligand", "AMBER99SB-ILDN", "complex.gro")
         return result, generate
 

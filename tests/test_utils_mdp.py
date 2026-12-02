@@ -79,9 +79,9 @@ class EquilibrationMdpTests(unittest.TestCase):
         self.assertIn("gen_temp    = 310", content)
         self.assertIn("continuation = no", content)
 
-    def test_nvt_random_seed_defaults_to_gromacs_automatic_seed(self):
+    def test_nvt_random_seed_defaults_to_zero(self):
         content = utils.get_default_nvt_equilibration_mdp_file_content()
-        self.assertIn("gen_seed    = -1", content)
+        self.assertIn("gen_seed    = 0", content)
 
     def test_nvt_random_seed_is_configurable(self):
         content = utils.get_default_nvt_equilibration_mdp_file_content(

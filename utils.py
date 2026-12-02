@@ -5561,10 +5561,39 @@ def get_dynamics_constraint_type(force_field: str | None) -> str:
     """Return the bond-constraint policy required at the workflow's 2 fs step."""
     return "all-bonds" if get_force_field_family(force_field) == "GROMOS" else "h-bonds"
 
+def replica_file_names(seed: int) -> tuple[str, ...]:
+    """Editable workflow filenames for one NVT velocity seed."""
+    seed = _exact_integer_in_range(seed, "NVT random seed", -1, 2_147_483_647)
+    return (f"nvt_{seed}.mdp", f"nvt_{seed}.tpr", f"npt_{seed}.mdp", f"npt_{seed}.tpr",
+            f"md_{seed}.mdp", f"md_{seed}.tpr", f"md_{seed}_whole.xtc",
+            f"md_{seed}_center.xtc", f"md_{seed}_fit.xtc")
+
+
+def refresh_open_directory(callback: Callable[..., Any]) -> Callable[..., Any]:
+    """Allow changing replica and topology controls before a job has been opened."""
+    @wraps(callback)
+    def refresh(working_directory_path: str | None, *fields: Any) -> Any:
+        if working_directory_path is None:
+            import gradio as gr
+            return gr.skip()
+        return callback(working_directory_path, *fields)
+
+    return refresh
+
+
+def select_replica_file(preferred: str | None, files: list[str]) -> str | None:
+    """Leave a missing replica input unselected so another seed cannot run by accident."""
+    if preferred in files:
+        return preferred
+    if preferred and re.fullmatch(r"(?:nvt|npt|md)_-?\d+(?:_whole|_center|_fit)?\.\w+", preferred):
+        return None
+    return next(iter(files), None)
+
+
 def get_default_nvt_equilibration_mdp_file_content(time_scale_ps: float = 500, time_step_ps: float = 0.002,
                                                    temperature: float = 300, with_ligand: bool = False,
                                                    force_field: str | None = None,
-                                                   random_seed: int = -1) -> str:
+                                                   random_seed: int = 0) -> str:
     """MDP for restrained NVT equilibration with freshly generated velocities."""
     _, time_step_ps, nsteps = _simulation_step_count(time_scale_ps, time_step_ps)
     temperature = _positive_finite_number(temperature, "Temperature")
@@ -5579,6 +5608,7 @@ define      = {restraint_defines}
 integrator  = md
 dt          = {time_step_ps}
 nsteps      = {nsteps}
+nstxout-compressed = 1000
 tcoupl      = V-rescale
 tc-grps     = System
 tau_t       = 0.1
@@ -5614,6 +5644,7 @@ dt              = {time_step_ps}
 nsteps          = {nsteps}
 
 ; Output control
+nstxout-compressed = 1000
 nstxout         = 1000
 nstvout         = 1000
 nstenergy       = 1000
