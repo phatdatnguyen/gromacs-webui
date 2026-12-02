@@ -972,13 +972,28 @@ class MmpbsaMpiEnvironmentTests(WorkingDirectoryTestCase):
         (prefix / "bin" / "gmx").touch()
         with unittest.mock.patch.dict(os.environ, {"LD_LIBRARY_PATH": "/host/gmx/lib",
                                                    "PYTHONPATH": "/host/python",
+                                                   "GMXDATA": "/simulation/share/gromacs",
                                                    "GMXLIB": "/custom/forcefields"}):
             env = utils.get_gmx_mmpbsa_environment(str(prefix / "bin" / "gmx_MMPBSA"))
             self.assertNotIn("LD_LIBRARY_PATH", env)
             self.assertNotIn("PYTHONPATH", env)
             self.assertEqual(env["PYTHONNOUSERSITE"], "1")
+            self.assertEqual(env["GMXDATA"], "/simulation/share/gromacs")
             self.assertEqual(env["GMXLIB"], "/custom/forcefields")
             self.assertEqual(os.environ["LD_LIBRARY_PATH"], "/host/gmx/lib")
+
+    def test_path_only_simulation_installation_supplies_parmed_force_fields(self):
+        root = Path(self.working_directory_path).resolve()
+        simulation_bin = root / "simulation/bin"
+        simulation_bin.mkdir(parents=True)
+        gmx = simulation_bin / "gmx"
+        gmx.touch(mode=0o755)
+        topology_data = root / "simulation/share/gromacs"
+        (topology_data / "top").mkdir(parents=True)
+        with unittest.mock.patch.dict(os.environ, {"PATH": str(simulation_bin)}, clear=True):
+            env = utils.get_gmx_mmpbsa_environment(str(root / "converter/bin/gmx_MMPBSA"))
+        self.assertEqual(env["GMXDATA"], str(topology_data))
+        self.assertEqual(env["PATH"].split(os.pathsep)[0], str(root / "converter/bin"))
 
     def test_mpirun_is_taken_from_the_same_installation(self):
         """A different mpirun on PATH would launch a different MPI than the one

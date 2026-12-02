@@ -130,6 +130,9 @@ rest of the application works without it.
 
 Version 1.6.3 can raise `ValueError: math domain error` in `get_corrstd` during
 report generation. Version 1.6.5 handles the rounding error in that calculation.
+The converter uses the simulation installation's `GMXDATA/top` directory for
+force-field includes such as `charmm36.ff/forcefield.itp`. For a nonstandard
+installation, set `GMXDATA` to the directory containing `top` before starting the WebUI.
 If a run stops during topology conversion, the WebUI writes the converter's
 output to `mmpbsa_run.log` in the working directory.
 

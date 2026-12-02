@@ -1472,7 +1472,8 @@ def get_gmx_mmpbsa_environment(executable: str) -> dict[str, str]:
 
     * Its bin goes on PATH, because mpirun is a shell script that looks up
       mpiexec.hydra by name and would otherwise not find it.
-    * A dedicated conda installation uses its own Python and GROMACS libraries.
+    * ParmEd reads force-field data from the simulation's GROMACS installation.
+      A dedicated conda installation still uses its own Python and native libraries.
     * I_MPI_FABRICS defaults to shared memory. The Intel MPI this package pulls
       in probes for a fast fabric on startup and aborts in its OFI provider when
       there is none - which is every laptop, container and WSL install. MM-PBSA
@@ -1483,12 +1484,20 @@ def get_gmx_mmpbsa_environment(executable: str) -> dict[str, str]:
     """
     environment = dict(os.environ)
     bin_directory = os.path.dirname(os.path.abspath(executable))
+    # ParmEd searches GMXDATA/top for force-field includes. Capture the main
+    # GROMACS installation before the converter's bundled gmx takes PATH priority.
+    if not environment.get("GMXDATA"):
+        simulation_bin = environment.get("GMXBIN")
+        simulation_gmx = (os.path.join(simulation_bin, "gmx") if simulation_bin
+                          else shutil.which("gmx"))
+        if simulation_gmx:
+            data_path = Path(simulation_gmx).resolve().parent.parent / "share" / "gromacs"
+            if (data_path / "top").is_dir():
+                environment["GMXDATA"] = str(data_path)
     environment["PATH"] = bin_directory + os.pathsep + environment.get("PATH", "")
     if ((Path(bin_directory).parent / "conda-meta").is_dir()
             and (Path(bin_directory) / "gmx").is_file()):
-        # Resolve Python modules and native libraries inside the engine's own
-        # installation. GMXLIB still identifies user-supplied force fields.
-        for key in ("PYTHONPATH", "PYTHONHOME", "LD_LIBRARY_PATH", "GMXDATA", "GMXBIN", "GMXLDLIB"):
+        for key in ("PYTHONPATH", "PYTHONHOME", "LD_LIBRARY_PATH", "GMXBIN", "GMXLDLIB"):
             environment.pop(key, None)
         environment["PYTHONNOUSERSITE"] = "1"
     environment.setdefault(GMX_MMPBSA_FABRIC_ENVIRONMENT_VARIABLE, GMX_MMPBSA_DEFAULT_FABRIC)
