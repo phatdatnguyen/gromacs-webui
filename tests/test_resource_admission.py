@@ -328,7 +328,7 @@ class CallbackResourceAdmissionTests(WorkingDirectoryTestCase):
                         utils.release_process_job(blocked_key)
 
                 with mock.patch.object(
-                        module, "run_checked_command",
+                        utils, "run_checked_command",
                         side_effect=run_while_reserved) as runner:
                     _, status = module.on_run_energy_minimization(
                         self.working_directory_path, "em.tpr", 1, 2, True)

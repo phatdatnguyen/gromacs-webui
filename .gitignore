@@ -7,6 +7,10 @@ static/
 __pycache__/
 .vs/
 
+# Local CGenFF export used for manual import checks
+/ligand_gromacs.zip
+/charmm36.ff/
+
 *.log
 *.gro
 *.csv

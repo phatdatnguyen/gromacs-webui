@@ -13,6 +13,8 @@ import filecmp
 import subprocess
 import tempfile
 from pathlib import Path
+from contextlib import contextmanager
+import cgenff
 import numpy as np
 import pandas as pd
 import gradio as gr
@@ -324,11 +326,11 @@ def _publish_staged_files_unlocked(staged_files: Sequence[tuple[str, str]],
             continue
         staged_is_directory = os.path.isdir(staged_path)
         destination_is_directory = os.path.isdir(destination)
-        # ACPYPE's diagnostic directory is an intentional published artifact.
-        # No other output field may replace a directory.
+        # Only these generated topology bundles may replace directories.
         safe_directory_replacement = (
             staged_is_directory and destination_is_directory
-            and destination.lower().endswith(".acpype"))
+            and (destination.lower().endswith(".acpype")
+                 or os.path.basename(destination) == cgenff.COMPANIONS))
         if (os.path.islink(destination)
                 or (not os.path.isfile(destination)
                     and not safe_directory_replacement)
@@ -513,7 +515,9 @@ def on_file_list_change(working_directory_path: str, protein_structure_file_name
                         npt_equilibration_parameter_file_name: str, npt_equilibration_run_input_file_name: str,
                         prod_md_parameter_file_name: str, prod_md_run_input_file_name: str,
                         make_mol_whole_output_traj_file_name: str, center_protein_output_traj_file_name: str,
-                        fit_backbone_output_traj_file_name: str) -> tuple[Any, ...]:
+                        fit_backbone_output_traj_file_name: str,
+                        selected_analysis_inputs: dict | None = None,
+                        ligand_topology_method: str = "ACPYPE") -> tuple[Any, ...]:
     """Refresh the file table and re-point every file dropdown.
 
     Each argument is the current value of the matching output-name textbox, so a
@@ -558,8 +562,15 @@ def on_file_list_change(working_directory_path: str, protein_structure_file_name
     # A system topology and a molecule include are different GROMACS contracts.
     # Keeping them separate prevents an .itp from reaching grompp's -p input and
     # prevents a complete .top from being treated as the ligand molecule include.
-    topology_files = [f for f in files if f.lower().endswith('.top')]
-    ligand_topology_files = [f for f in files if f.lower().endswith('.itp')]
+    imported_cgenff = cgenff.SOURCE in files and (Path(working_directory_path) / cgenff.COMPANIONS).is_dir()
+    topology_files = [f for f in files if f.lower().endswith('.top')
+                      and not (imported_cgenff and f == cgenff.SOURCE)]
+    ligand_topology_files = [f for f in files if f.lower().endswith('.itp') and f != cgenff.MOLECULE]
+    ligand_coordinate_files = gro_files
+    if ligand_topology_method == "CGenFF":
+        ligand_coordinate_files = structure_files
+        if imported_cgenff:
+            ligand_topology_files = [cgenff.SOURCE, *ligand_topology_files]
     parameter_files = [f for f in files if f.lower().endswith('.mdp')]
     run_input_files = [f for f in files if f.lower().endswith('.tpr')]
     checkpoint_files = [f for f in files if f.lower().endswith('.cpt')]
@@ -603,7 +614,14 @@ def on_file_list_change(working_directory_path: str, protein_structure_file_name
         merge_structure_protein_input_file_name_value = gro_files[0] if gro_files else None
     
     # Update merge structure ligand input file name dropdown
-    if f"{ligand_output_file_name}_GMX.gro" in gro_files:
+    if ligand_topology_method == "CGenFF":
+        merge_structure_ligand_input_file_name_value = (
+            ligand_structure_file_name if ligand_structure_file_name in ligand_coordinate_files else None)
+        if merge_structure_ligand_input_file_name_value is None and imported_cgenff:
+            stored = Path(working_directory_path) / cgenff.COMPANIONS
+            merge_structure_ligand_input_file_name_value = next(
+                (p.name for p in stored.glob("*.pdb") if p.name in ligand_coordinate_files), None)
+    elif f"{ligand_output_file_name}_GMX.gro" in gro_files:
         merge_structure_ligand_input_file_name_value = f"{ligand_output_file_name}_GMX.gro"
     else:
         merge_structure_ligand_input_file_name_value = gro_files[0] if gro_files else None
@@ -615,7 +633,9 @@ def on_file_list_change(working_directory_path: str, protein_structure_file_name
         merge_topology_protein_input_file_name_value = topology_files[0] if topology_files else None
     
     # Update merge topology ligand input file name dropdown
-    if f"{ligand_output_file_name}_GMX.itp" in ligand_topology_files:
+    if ligand_topology_method == "CGenFF":
+        merge_topology_ligand_input_file_name_value = cgenff.SOURCE if imported_cgenff else None
+    elif f"{ligand_output_file_name}_GMX.itp" in ligand_topology_files:
         merge_topology_ligand_input_file_name_value = f"{ligand_output_file_name}_GMX.itp"
     else:
         merge_topology_ligand_input_file_name_value = (ligand_topology_files[0]
@@ -802,29 +822,46 @@ def on_file_list_change(working_directory_path: str, protein_structure_file_name
     else:
         fit_backbone_input_traj_file_name_value = trajectory_files[0] if trajectory_files else None
 
-    # Update analysis input file dropdown
-    production_structure = (os.path.splitext(prod_md_run_input_file_name)[0] + ".gro"
-                            if prod_md_run_input_file_name else "")
-    if prod_md_run_input_file_name in run_input_files and production_structure in structure_files:
-        analysis_structure_file_name_value = production_structure
-    else:
-        analysis_structure_file_name_value = structure_files[0] if structure_files else None
-
-    # Update analysis input trajectory file dropdown
-    if fit_backbone_output_traj_file_name in trajectory_files:
-        analysis_input_traj_file_name_value = fit_backbone_output_traj_file_name
-    else:
-        production_trajectory_candidates = []
-        for run_input_name in (prod_md_run_input_file_name,
-                               prod_md_run_input_file_name_value):
-            if run_input_name:
-                stem = os.path.splitext(run_input_name)[0]
-                production_trajectory_candidates.extend(
-                    (stem + ".xtc", stem + ".trr"))
-        analysis_input_traj_file_name_value = next(
-            (name for name in production_trajectory_candidates
-             if name in trajectory_files),
-            trajectory_files[0] if trajectory_files else None)
+    # Analysis writes XVGs and CSVs, triggering this refresh. Keep the user's
+    # inputs across exports and pick a matching production set on first open.
+    selected = selected_analysis_inputs if isinstance(selected_analysis_inputs, dict) else {}
+    if selected.get("directory") != working_directory_path:
+        selected = {}
+    analysis_structure = selected.get("structure")
+    analysis_trajectory = selected.get("trajectory")
+    analysis_tpr = selected.get("tpr")
+    analysis_topology = selected.get("topology")
+    if analysis_tpr not in run_input_files:
+        if prod_md_run_input_file_name in run_input_files:
+            analysis_tpr = prod_md_run_input_file_name
+        else:
+            analysis_tpr = fix_traj_run_input_file_name_value
+            for name in file_df["File"]:  # most recently modified first
+                if name not in run_input_files or not name.lower().startswith("md"):
+                    continue
+                if any(Path(name).stem + ext in trajectory_files for ext in
+                       ("_center.xtc", "_center.trr", "_fit.xtc", ".xtc", ".trr")):
+                    analysis_tpr = name
+                    break
+    stem = Path(analysis_tpr).stem if analysis_tpr else ""
+    if analysis_structure not in structure_files:
+        analysis_structure = (stem + ".gro" if stem + ".gro" in structure_files
+                              else next(iter(structure_files), None))
+    if analysis_trajectory not in trajectory_files:
+        # Periodic distances need the coordinates and box in their original
+        # common orientation. gmx rms performs its own backbone fit.
+        candidates = [stem + "_center.xtc", stem + "_center.trr"]
+        production_inputs = {name for name in run_input_files
+                             if name == prod_md_run_input_file_name or name.lower().startswith("md")}
+        if production_inputs == {analysis_tpr}:
+            candidates.append(center_protein_output_traj_file_name)
+        if analysis_tpr == prod_md_run_input_file_name:
+            candidates.append(fit_backbone_output_traj_file_name)
+        candidates.extend([stem + "_fit.xtc", stem + ".xtc", stem + ".trr", fit_backbone_output_traj_file_name])
+        analysis_trajectory = next((name for name in candidates if name in trajectory_files),
+                                   next(iter(trajectory_files), None))
+    if analysis_topology not in topology_files:
+        analysis_topology = prod_md_input_topology_file_name_value
 
     # The only safe summary name is the one whose companion artifact names are
     # defined above (and used by the loader).
@@ -835,7 +872,7 @@ def on_file_list_change(working_directory_path: str, protein_structure_file_name
         gr.update(choices=structure_files, value=protein_topology_input_file_name_value), \
         gr.update(choices=structure_files, value=ligand_topology_input_file_name_value), \
         gr.update(choices=gro_files, value=merge_structure_protein_input_file_name_value), \
-        gr.update(choices=gro_files, value=merge_structure_ligand_input_file_name_value), \
+        gr.update(choices=ligand_coordinate_files, value=merge_structure_ligand_input_file_name_value), \
         gr.update(choices=topology_files, value=merge_topology_protein_input_file_name_value), \
         gr.update(choices=ligand_topology_files, value=merge_topology_ligand_input_file_name_value), \
         gr.update(choices=structure_files, value=box_input_file_name_value), \
@@ -866,13 +903,20 @@ def on_file_list_change(working_directory_path: str, protein_structure_file_name
         gr.update(choices=trajectory_files, value=make_mol_whole_input_traj_file_name_value), \
         gr.update(choices=trajectory_files, value=center_protein_input_traj_file_name_value), \
         gr.update(choices=trajectory_files, value=fit_backbone_input_traj_file_name_value), \
-        gr.update(choices=structure_files, value=analysis_structure_file_name_value), \
-        gr.update(choices=trajectory_files, value=analysis_input_traj_file_name_value), \
-        gr.update(choices=structure_files, value=analysis_structure_file_name_value), \
-        gr.update(choices=viewer_trajectory_files, value=analysis_input_traj_file_name_value), \
-        gr.update(choices=run_input_files, value=fix_traj_run_input_file_name_value), \
-        gr.update(choices=topology_files, value=prod_md_input_topology_file_name_value), \
+        gr.update(choices=structure_files, value=analysis_structure), \
+        gr.update(choices=trajectory_files, value=analysis_trajectory), \
+        gr.update(choices=structure_files, value=analysis_structure), \
+        gr.update(choices=viewer_trajectory_files, value=analysis_trajectory), \
+        gr.update(choices=run_input_files, value=analysis_tpr), \
+        gr.update(choices=topology_files, value=analysis_topology), \
         gr.update(choices=results_files, value=mmpbsa_results_file_name_value)
+
+def on_select_analysis_inputs(working_directory_path: str, structure_file_name: str | None,
+                              trajectory_file_name: str | None, tpr_file_name: str | None,
+                              topology_file_name: str | None) -> dict:
+    """Remember user selections. Automatic defaults can follow newly produced files."""
+    return dict(directory=working_directory_path, structure=structure_file_name,
+                trajectory=trajectory_file_name, tpr=tpr_file_name, topology=topology_file_name)
 
 def on_select_file(evt: gr.SelectData) -> tuple[Any, ...]:
     """Route the clicked file row to the structure or text viewer state."""
@@ -1170,82 +1214,125 @@ def on_generate_protein_topology(working_directory_path: str, input_file_name: s
     """Run pdb2gmx, optionally choosing explicit N- and C-terminus patches."""
     try:
         _validate_force_field_water_model(force_field, water_model)
-        # The bundled amberGS directory is case-sensitive; the other displayed
-        # force-field names map to their lowercase directory identifiers.
-        force_field_id = "amberGS" if force_field.lower() == "ambergs" else force_field.lower()
-        with reserve_working_directory_maintenance(working_directory_path), \
-                tempfile.TemporaryDirectory(
-                prefix=".pdb2gmx_stage_", dir=working_directory_path) as stage_directory:
-            stage_directory = os.path.abspath(stage_directory)
-            shutil.copy2(
-                os.path.join(working_directory_path, input_file_name),
-                os.path.join(stage_directory, input_file_name),
-            )
-            for entry in os.scandir(working_directory_path):
-                if entry.is_dir() and entry.name.lower().endswith(".ff"):
-                    os.symlink(os.path.abspath(entry.path),
-                               os.path.join(stage_directory, entry.name),
-                               target_is_directory=True)
-
-            cmd = [
-                "gmx", "pdb2gmx",
-                "-f", input_file_name,
-                "-o", output_file_name,
-                "-p", output_topology_file_name,
-                "-i", "posre.itp",
-                "-ff", force_field_id,
-                "-water", water_model.lower(),
-                "-ignh"
-            ]
-
-            select_termini = (n_terminus != DEFAULT_TERMINUS_CHOICE
-                              or c_terminus != DEFAULT_TERMINUS_CHOICE)
-            if select_termini:
-                cmd.append("-ter")
-
-            print(f"Running command (in {stage_directory}): {' '.join(cmd)}")
-
-            if select_termini:
-                answers, resolved_termini = resolve_terminus_selections(
-                    cmd, stage_directory, n_terminus, c_terminus)
-
-            if select_termini and answers is None:
-                cmd.remove("-ter")
-                run_checked_command(cmd, cwd=stage_directory)
-                status = ("Topology generated successfully. This force field offers no "
-                          "terminus selection, so its own default termini were applied.")
-            elif select_termini:
-                process = run_managed_command(
-                    cmd, cwd=stage_directory, stdin_input=answers)
-                stderr = process.stderr
-
-                if process.returncode != 0:
-                    raise Exception(stderr)
-
-                status = ("Topology generated successfully. Termini: "
-                          + ", ".join(resolved_termini) + ".")
-            else:
-                run_checked_command(cmd, cwd=stage_directory)
-                status = "Topology generated successfully."
-
-            staged_outputs = [
-                os.path.join(stage_directory, output_file_name),
-                os.path.join(stage_directory, output_topology_file_name),
-            ]
-            staged_outputs.extend(
-                entry.path for entry in os.scandir(stage_directory)
-                if entry.is_file() and entry.name.lower().endswith(".itp")
-            )
-            _publish_staged_files([
-                (staged_path,
-                 os.path.join(working_directory_path, os.path.basename(staged_path)))
-                for staged_path in dict.fromkeys(staged_outputs)
-            ])
+        status = generate_protein_topology_files(
+            working_directory_path, input_file_name, output_file_name, output_topology_file_name,
+            force_field, water_model, n_terminus, c_terminus, _publish_staged_files)
     except Exception as exc:
         status = "Error generating topology!\n" + str(exc)
         return get_files_in_working_directory(working_directory_path), "<span style='color:red;'>" + status + "</span>"
-        
+
     return get_files_in_working_directory(working_directory_path), "<span style='color:green;'>" + status + "</span>"
+
+
+def ligand_topology_method_for_field(force_field: str) -> str:
+    return "CGenFF" if is_charmm_force_field(force_field) else "ACPYPE"
+
+
+def ligand_topology_controls(method: str) -> tuple[GradioUpdate, GradioUpdate]:
+    return gr.update(visible=method == "ACPYPE"), gr.update(visible=method == "CGenFF")
+
+
+def on_upload_cgenff_topology(working_directory_path: str, upload_paths: list[str] | str) -> tuple[list[str], str]:
+    """Save the original export and isolate its companion files from protein includes."""
+    try:
+        job = Path(working_directory_path)
+        paths = [upload_paths] if isinstance(upload_paths, str) else upload_paths
+        uploads = [Path(path) for path in paths or []]
+        tops = [path for path in uploads if path.suffix.lower() == ".top"]
+        archives = [path for path in uploads if path.suffix.lower() == ".zip"]
+        if not uploads or len(tops) > 1 or (archives and len(uploads) != 1):
+            raise ValueError("Select one CGenFF ZIP, or a .top with its referenced .itp or .prm files.")
+        if len({p.name for p in uploads}) != len(uploads):
+            raise ValueError("Two uploaded files have the same name.")
+        with reserve_working_directory_maintenance(working_directory_path), tempfile.TemporaryDirectory(
+                prefix=".upload_cgenff_", dir=job) as directory:
+            stage = Path(directory)
+            companions = stage / cgenff.COMPANIONS
+            stored = job / cgenff.COMPANIONS
+            source = stage / cgenff.SOURCE
+            new_source = bool(archives or tops)
+            if not new_source and not (stored.is_dir() and (job / cgenff.SOURCE).is_file()):
+                raise ValueError("Upload a CGenFF ZIP or .top before adding companion files.")
+            if stored.is_symlink() or (job / cgenff.SOURCE).is_symlink():
+                raise ValueError("Unexpected symbolic link at the CGenFF upload destination.")
+            companions.mkdir()
+            if not archives:
+                total = 0
+                for upload in uploads:
+                    size = upload.stat().st_size
+                    total += size
+                    cgenff.check_parameter_size(size, total)
+                shutil.copy2(tops[0] if tops else job / cgenff.SOURCE, source)
+            if not new_source:
+                for existing in stored.iterdir():
+                    if existing.is_file() and not existing.is_symlink():
+                        shutil.copy2(existing, companions / existing.name)
+            for path in uploads:
+                if path in tops or path in archives:
+                    continue
+                validate_file_name(path.name)
+                if path.suffix.lower() not in {".itp", ".prm"}:
+                    raise ValueError(f"Unsupported CGenFF companion: {path.name}")
+                shutil.copy2(path, companions / path.name)
+            try:
+                if archives:
+                    _, missing, generated_restraints = cgenff.import_zip(archives[0], source, companions)
+                else:
+                    _, missing, generated_restraints = cgenff.molecule_text(source, companions)
+                if missing:
+                    raise cgenff.MissingParameters(missing)
+                status = "CGenFF topology saved as ligand.top."
+                if generated_restraints:
+                    status += " Restrained equilibration will use ligand heavy-atom restraints of 1000 kJ/mol/nm²."
+                color = "green"
+            except cgenff.MissingParameters as exc:
+                status = f"CGenFF topology saved as ligand.top. {exc}"
+                color = "orange"
+            outputs = [(str(source), str(job / cgenff.SOURCE)), (str(companions), str(stored))]
+            if archives and (companions / cgenff.COORDINATES).is_file():
+                # Replace only our own previous copy. A user can upload or edit
+                # a docked pose under any PDB filename, including this default.
+                destination = job / cgenff.COORDINATES
+                index = 1
+                while os.path.lexists(destination):
+                    previous = stored / destination.name
+                    if (not destination.is_symlink() and destination.is_file() and previous.is_file()
+                            and filecmp.cmp(destination, previous, shallow=False)):
+                        break
+                    index += 1
+                    destination = job / f"{Path(cgenff.COORDINATES).stem}_{index}.pdb"
+                archived_pose = (companions / cgenff.COORDINATES).rename(companions / destination.name)
+                pose = stage / destination.name
+                shutil.copy2(archived_pose, pose)
+                outputs.append((str(pose), str(destination)))
+                status += f" Archive coordinates are available as {pose.name}."
+            _publish_staged_files(outputs)
+    except Exception as exc:
+        status, color = f"Error uploading CGenFF topology! {exc}", "red"
+    return get_files_in_working_directory(working_directory_path), f"<span style='color:{color};'>{html.escape(status)}</span>"
+
+
+@contextmanager
+def _ligand_merge_inputs(job: Path, topology: str | None, coordinates: str | None, *, for_topology: bool):
+    """Prepare the ligand include and coordinates without changing the uploaded files."""
+    with tempfile.TemporaryDirectory(prefix=".ligand_merge_", dir=job) as directory:
+        stage = Path(directory)
+        itp = job / topology if topology else None
+        gro = job / coordinates if coordinates else None
+        if topology == cgenff.SOURCE:
+            text, missing, _ = cgenff.molecule_text(itp, job / cgenff.COMPANIONS)
+            if missing and for_topology:
+                raise cgenff.MissingParameters(missing)
+            itp = stage / cgenff.MOLECULE
+            itp.write_text(text, encoding="utf-8")
+        elif itp and itp.suffix.lower() != ".itp":
+            raise ValueError("Select an uploaded CGenFF ligand.top or a ligand molecule .itp.")
+        if gro and gro.suffix.lower() == ".pdb":
+            converted = stage / "ligand.gro"
+            run_checked_command(["gmx", "editconf", "-f", str(gro), "-o", str(converted)], cwd=directory)
+            gro = converted
+        yield stage, str(itp) if itp else None, str(gro) if gro else None
+
 
 def on_generate_ligand_topology(working_directory_path: str, ligand_input_file_name: str,
                                 ligand_output_file_name: str, ligand_charge: int,
@@ -1330,19 +1417,11 @@ def on_merge_structures(working_directory_path: str, protein_input_file: str, li
                         ligand_topology_file: str | None = None) -> tuple[list[str], str]:
     """Combine protein and ligand coordinates into one complex structure."""
     try:
-        if not (str(protein_input_file).lower().endswith(".gro")
-                and str(ligand_input_file).lower().endswith(".gro")):
-            raise ValueError("Both structure merge inputs must be GROMACS .gro files.")
-        protein_input_file_path = os.path.join(working_directory_path, protein_input_file)
-        ligand_input_file_path = os.path.join(working_directory_path, ligand_input_file)
-        output_file_path = os.path.join(working_directory_path, output_file)
-        ligand_topology_file_path = (
-            os.path.join(working_directory_path, ligand_topology_file)
-            if ligand_topology_file else None)
-        with reserve_working_directory_maintenance(working_directory_path):
+        job = Path(working_directory_path).resolve()
+        with reserve_working_directory_maintenance(working_directory_path), _ligand_merge_inputs(
+                job, ligand_topology_file, ligand_input_file, for_topology=False) as (_, itp, gro):
             warnings = merge_protein_ligand_structures(
-                protein_input_file_path, ligand_input_file_path, output_file_path,
-                ligand_topology_file_path)
+                str(job / protein_input_file), gro, str(job / output_file), itp)
 
         status = "Structure files merged successfully."
         color = "green"
@@ -1361,23 +1440,23 @@ def on_merge_topologies(working_directory_path: str, protein_input_file: str, li
                         ligand_structure_file: str | None = None) -> tuple[list[str], str]:
     """Combine the protein and ligand topologies into one complex topology."""
     try:
-        if not str(protein_input_file).lower().endswith(".top"):
-            raise ValueError("Protein topology input must be a complete .top file.")
-        if not str(ligand_input_file).lower().endswith(".itp"):
-            raise ValueError("Ligand topology input must be a molecule .itp file.")
-        protein_input_file_path = os.path.join(working_directory_path, protein_input_file)
-        ligand_input_file_path = os.path.join(working_directory_path, ligand_input_file)
-        output_file_path = os.path.join(working_directory_path, output_file)
-        ligand_structure_file_path = (
-            os.path.join(working_directory_path, ligand_structure_file)
-            if ligand_structure_file else None)
-        with reserve_working_directory_maintenance(working_directory_path):
-            if _ligand_topology_uses_gaff(ligand_input_file_path):
-                _validate_gaff_amber_compatibility(
-                    protein_force_field, protein_input_file_path)
-            merge_protein_ligand_topologies(
-                protein_input_file_path, ligand_input_file_path, output_file_path,
-                ligand_structure_file_path)
+        job = Path(working_directory_path).resolve()
+        protein = str(job / protein_input_file)
+        with reserve_working_directory_maintenance(working_directory_path), _ligand_merge_inputs(
+                job, ligand_input_file, ligand_structure_file, for_topology=True) as (stage, itp, gro):
+            if ligand_input_file == cgenff.SOURCE:
+                if (not is_charmm_force_field(protein_force_field)
+                        or get_topology_force_field_family(protein) != "CHARMM"):
+                    raise ValueError("CGenFF ligand parameters require a CHARMM protein topology and force field.")
+                if output_file in {cgenff.SOURCE, cgenff.MOLECULE} or protein_input_file == cgenff.SOURCE:
+                    raise ValueError("Select a separate protein topology and complex output file.")
+                output = stage / output_file
+                merge_protein_ligand_topologies(protein, itp, str(output), gro)
+                _publish_staged_files([(itp, str(job / cgenff.MOLECULE)), (str(output), str(job / output_file))])
+            else:
+                if _ligand_topology_uses_gaff(itp):
+                    _validate_gaff_amber_compatibility(protein_force_field, protein)
+                merge_protein_ligand_topologies(protein, itp, str(job / output_file), gro)
 
         status = "Topology files merged successfully."
     except Exception as exc:
@@ -1391,31 +1470,9 @@ def on_merge_topology(working_directory_path: str, protein_input_file: str, liga
                       protein_force_field: str = "AMBER99SB-ILDN",
                       ligand_structure_file: str | None = None) -> tuple[list[str], str]:
     """Combine the protein and ligand topologies into one complex topology."""
-    try:
-        if not str(protein_input_file).lower().endswith(".top"):
-            raise ValueError("Protein topology input must be a complete .top file.")
-        if not str(ligand_input_file).lower().endswith(".itp"):
-            raise ValueError("Ligand topology input must be a molecule .itp file.")
-        protein_input_file_path = os.path.join(working_directory_path, protein_input_file)
-        ligand_input_file_path = os.path.join(working_directory_path, ligand_input_file)
-        output_file_path = os.path.join(working_directory_path, output_file)
-        ligand_structure_file_path = (
-            os.path.join(working_directory_path, ligand_structure_file)
-            if ligand_structure_file else None)
-        with reserve_working_directory_maintenance(working_directory_path):
-            if _ligand_topology_uses_gaff(ligand_input_file_path):
-                _validate_gaff_amber_compatibility(
-                    protein_force_field, protein_input_file_path)
-            merge_protein_ligand_topologies(
-                protein_input_file_path, ligand_input_file_path, output_file_path,
-                ligand_structure_file_path)
+    return on_merge_topologies(working_directory_path, protein_input_file, ligand_input_file,
+                               output_file, protein_force_field, ligand_structure_file)
 
-        status = "Topology files merged successfully."
-    except Exception as exc:
-        status = "Error merging topology files!\n" + str(exc)
-        return get_files_in_working_directory(working_directory_path), "<span style='color:red;'>" + status + "</span>"
-        
-    return get_files_in_working_directory(working_directory_path), "<span style='color:green;'>" + status + "</span>"
 
 def on_generate_simulation_box(working_directory_path: str, input_file_name: str, output_file_name: str,
                                box_type: str, distance: float,
@@ -1733,46 +1790,16 @@ def on_generate_energy_minimization_tpr_file(working_directory_path: str, input_
     return get_files_in_working_directory(working_directory_path), f"<span style='color:{color};'>" + status + "</span>"
 
 def on_run_energy_minimization(working_directory_path: str, run_input_file_name: str, mpi_rank: int,
-                               omp_threads: int, use_gpu: bool) -> tuple[list[str], str]:
-    """Run mdrun for energy minimisation and wait for it to finish.
-
-    use_gpu is deliberately ignored: GROMACS cannot run PME on the GPU during
-    energy minimisation, so this step always stays on the CPU."""
-    job_key = None
-    claimed = False
+                               omp_threads: int, use_gpu: bool, progress=gr.Progress()) -> tuple[list[str], str]:
+    """Minimize on CPU regardless of the GPU setting for dynamics."""
     try:
         mpi_rank, omp_threads = _validate_mdrun_resources(mpi_rank, omp_threads)
-        base_name = os.path.splitext(run_input_file_name)[0]
-        job_key = get_process_job_key(working_directory_path, base_name)
-        claimed, _ = reserve_process_job(job_key)
-        if not claimed:
-            raise WorkingDirectoryBusyError(
-                "Another process or file operation is already using this output."
-            )
-        reserve_process_resources(job_key, mpi_rank, omp_threads, False)
-
-        # Every mdrun runs from the job directory with plain file names. -deffnm
-        # would place its own outputs correctly either way, but the PDBs mdrun
-        # dumps when constraints fail (step<n>b.pdb / step<n>c.pdb) have hardcoded
-        # names and no flag to redirect them, so they follow the working directory.
-        cmd = [
-            "gmx", "mdrun",
-            "-deffnm", base_name,
-            "-ntmpi", str(mpi_rank),
-            "-ntomp", str(omp_threads),
-            "-v"
-        ] + get_cpu_only_mdrun_options()
-
-        run_checked_command(cmd, cwd=working_directory_path)
-        status = "Energy minimization completed successfully."
+        color, status = run_cpu_energy_minimization(
+            working_directory_path, run_input_file_name, mpi_rank, omp_threads, progress)
     except Exception as exc:
-        status = "Error during energy minimization!\n" + str(exc)
-        return get_files_in_working_directory(working_directory_path), "<span style='color:red;'>" + status + "</span>"
-    finally:
-        if claimed:
-            release_process_job(job_key)
-        
-    return get_files_in_working_directory(working_directory_path), "<span style='color:green;'>" + status + "</span>"
+        color, status = "red", f"Error during energy minimization!\n{exc}"
+    return get_files_in_working_directory(working_directory_path), f"<span style='color:{color};'>{html.escape(status)}</span>"
+
 
 def on_generate_nvt_equilibration_mdp_file(working_directory_path: str, time_scale: float, time_step: float,
                                            temperature: float, parameter_file_name: str,
@@ -1991,7 +2018,8 @@ def on_run_nvt_equilibration(working_directory_path: str, run_input_file_name: s
         print(f"Running command: {' '.join(cmd)}")
 
         proc = subprocess.Popen(cmd, cwd=working_directory_path, text=True,
-                                start_new_session=True)
+                                start_new_session=True,
+                                env=get_mdrun_environment(use_gpu, mpi_rank, omp_threads))
         _activate_process(proc, process_state, job_key, "NVT equilibration",
                           working_directory_path, f"See {base_name}.log for details.")
 
@@ -2132,7 +2160,8 @@ def on_run_npt_equilibration(working_directory_path: str, run_input_file_name: s
         print(f"Running command: {' '.join(cmd)}")
 
         proc = subprocess.Popen(cmd, cwd=working_directory_path, text=True,
-                                start_new_session=True)
+                                start_new_session=True,
+                                env=get_mdrun_environment(use_gpu, mpi_rank, omp_threads))
         _activate_process(proc, process_state, job_key, "NPT equilibration",
                           working_directory_path, f"See {base_name}.log for details.")
 
@@ -2564,7 +2593,7 @@ def on_run_prod_md(working_directory_path: str, run_input_file_name: str, mpi_ra
             )
             proc = subprocess.Popen(cmd, cwd=working_directory_path, text=True,
                                     start_new_session=True,
-                                    env=child_environment)
+                                    env=get_mdrun_environment(use_gpu, mpi_rank, omp_threads, child_environment))
         _activate_process(proc, process_state, job_key, "Production MD",
                           working_directory_path, f"See {base_name}.log for details.")
 
@@ -2675,7 +2704,7 @@ def on_continue_prod_md(working_directory_path: str, run_input_file_name: str, c
         )
         proc = subprocess.Popen(cmd, cwd=working_directory_path, text=True,
                                 start_new_session=True,
-                                env=child_environment)
+                                env=get_mdrun_environment(use_gpu, mpi_rank, omp_threads, child_environment))
         _activate_process(proc, process_state, job_key, "Production MD",
                           working_directory_path, f"See {base_name}.log for details.")
 
@@ -2692,7 +2721,7 @@ def on_continue_prod_md(working_directory_path: str, run_input_file_name: str, c
     
 def on_make_molecule_whole(working_directory_path: str, run_input_file_name: str, input_traj_file_name: str,
                            output_traj_file_name: str) -> tuple[list[str], str]:
-    """Run trjconv -pbc whole to repair molecules broken across the box edge."""
+    """Reconstruct whole molecules and pack solvent before clustering the solute."""
     try:
         with reserve_working_directory_maintenance(working_directory_path), \
                 tempfile.TemporaryDirectory(
@@ -2704,13 +2733,13 @@ def on_make_molecule_whole(working_directory_path: str, run_input_file_name: str
                 "-s", os.path.join(working_directory_path, run_input_file_name),
                 "-f", os.path.join(working_directory_path, input_traj_file_name),
                 "-o", staged_output,
-                "-pbc", "whole"
+                "-pbc", "mol", "-ur", "compact", "-center"
             ]
 
             print(f"Running command: {' '.join(cmd)}")
 
             group_input = get_gmx_group_input(
-                cmd, ["System"], working_directory_path)
+                cmd, ["Protein", "System"], working_directory_path)
             run_checked_command(
                 cmd, cwd=working_directory_path, stdin_input=group_input)
             _publish_staged_files([
@@ -2727,34 +2756,42 @@ def on_make_molecule_whole(working_directory_path: str, run_input_file_name: str
 
 def on_center_protein(working_directory_path: str, run_input_file_name: str, input_traj_file_name: str,
                       output_traj_file_name: str) -> tuple[list[str], str]:
-    """Run trjconv -pbc mol -center to keep the solute in the middle of the box."""
+    """Cluster whole receptor and ligand molecules before centering on the protein."""
     try:
         with reserve_working_directory_maintenance(working_directory_path), \
                 tempfile.TemporaryDirectory(
                 prefix=".trajectory_stage_",
                 dir=working_directory_path) as stage_directory:
             staged_output = os.path.join(stage_directory, output_traj_file_name)
+            _require_tpr_ligand(working_directory_path, run_input_file_name)
+            index = os.path.join(stage_directory, "complex.ndx")
+            # trjconv requires every atom of each clustered molecule, including
+            # modified residues that may be absent from the default Protein group.
+            run_checked_command([
+                "gmx", "select", "-s", run_input_file_name, "-on", index,
+                "-select", f'"Complex" same molindex as (group "Protein" or resname {LIGAND_RESNAME}); '
+                           '"Protein" group "Protein"; "System" all',
+            ], cwd=working_directory_path)
             cmd = [
                 "gmx", "trjconv",
                 "-s", os.path.join(working_directory_path, run_input_file_name),
                 "-f", os.path.join(working_directory_path, input_traj_file_name),
                 "-o", staged_output,
-                "-pbc", "mol",
+                "-n", index,
+                "-pbc", "cluster",
                 "-center"
             ]
 
             print(f"Running command: {' '.join(cmd)}")
 
-            group_input = get_gmx_group_input(
-                cmd, ["Protein", "System"], working_directory_path)
             run_checked_command(
-                cmd, cwd=working_directory_path, stdin_input=group_input)
+                cmd, cwd=working_directory_path, stdin_input="Complex\nProtein\nSystem\n")
             _publish_staged_files([
                 (staged_output,
                  os.path.join(working_directory_path, output_traj_file_name)),
             ])
         
-        status = "Operation executed successfully."
+        status = f"Trajectory centered successfully with {LIGAND_RESNAME} in the protein complex. All system atoms were retained."
     except Exception as exc:
         status = "Error fixing trajectory!\n" + str(exc)
         return get_files_in_working_directory(working_directory_path), "<span style='color:red;'>" + status + "</span>"
@@ -2796,20 +2833,17 @@ def on_fit_backbone(working_directory_path: str, run_input_file_name: str, input
         
     return get_files_in_working_directory(working_directory_path), "<span style='color:green;'>" + status + "</span>"
 
+def _require_tpr_ligand(directory: str, tpr: str) -> None:
+    if not any(name == LIGAND_RESNAME and size > 0
+               for name, size in list_gmx_index_groups(tpr, directory)):
+        raise ValueError(f"No residue named {LIGAND_RESNAME} in the selected TPR.")
+
+
 def _require_ligand(universe):
-    """The ligand selection every complex analysis depends on.
-
-    Uploads are normalised to LIG (see on_upload_ligand_structure_file), so an
-    empty selection here means the structure came from somewhere else. Say that,
-    rather than letting MDAnalysis raise about an empty AtomGroup.
-    """
-    ligand_selector = universe.select_atoms(f"resname {LIGAND_RESNAME}")
-    if ligand_selector.n_atoms == 0:
-        raise Exception(f"No residue named {LIGAND_RESNAME} in this structure, so the "
-                        f"ligand cannot be located. Uploading the ligand through this "
-                        f"tab renames it to {LIGAND_RESNAME} automatically.")
-
-    return ligand_selector
+    ligand = universe.select_atoms(f"resname {LIGAND_RESNAME}")
+    if not ligand.n_atoms:
+        raise ValueError(f"No residue named {LIGAND_RESNAME} in the selected structure.")
+    return ligand
 
 
 def _minimum_distance_in_chunks(first_positions: np.ndarray,
@@ -2850,6 +2884,7 @@ def on_analyze_rmsd(working_directory_path: str, structure_file_name: str,
     universe = None
     try:
         if run_input_file_name:
+            _require_tpr_ligand(working_directory_path, run_input_file_name)
             times_ns, rmsd_values = gromacs_backbone_fitted_rmsd(
                 working_directory_path, run_input_file_name,
                 input_traj_file_name, ["Protein", LIGAND_RESNAME],
@@ -2955,6 +2990,7 @@ def on_analyze_com_distance(working_directory_path: str, structure_file_name: st
     temporary_output_path = None
     try:
         if run_input_file_name:
+            _require_tpr_ligand(working_directory_path, run_input_file_name)
             descriptor, temporary_output_path = tempfile.mkstemp(
                 prefix=".com_distance_", suffix=".xvg",
                 dir=working_directory_path)
@@ -2968,7 +3004,7 @@ def on_analyze_com_distance(working_directory_path: str, structure_file_name: st
                 "gmx", "distance",
                 "-s", run_input_file_name,
                 "-f", input_traj_file_name,
-                "-select", 'com of group "Protein" plus com of resname LIG',
+                "-select", f'com of group "Protein" plus com of resname {LIGAND_RESNAME}',
                 "-oall", temporary_output_name,
                 "-tu", "ns",
                 "-xvg", "none",
@@ -3123,6 +3159,7 @@ def on_analyze_sasa(working_directory_path: str, run_input_file_name: str,
     try:
         _require_selected_files(**{"Run Input File Name": run_input_file_name,
                                    "Input Trajectory File Name": input_traj_file_name})
+        _require_tpr_ligand(working_directory_path, run_input_file_name)
     except Exception as exc:
         yield get_files_in_working_directory(working_directory_path), None, None, None, None, \
             "<span style='color:red;'>Error calculating SASA!\n" + str(exc) + "</span>"
@@ -3180,6 +3217,7 @@ def on_analyze_gyrate(working_directory_path: str, run_input_file_name: str,
     try:
         _require_selected_files(**{"Run Input File Name": run_input_file_name,
                                    "Input Trajectory File Name": input_traj_file_name})
+        _require_tpr_ligand(working_directory_path, run_input_file_name)
     except Exception as exc:
         yield get_files_in_working_directory(working_directory_path), None, None, \
             "<span style='color:red;'>Error calculating radius of gyration!\n" + str(exc) + "</span>"
@@ -3246,6 +3284,7 @@ def on_run_pca(working_directory_path: str, run_input_file_name: str, input_traj
         if second <= first:
             raise Exception("The second eigenvector must be higher than the first.")
 
+        _require_tpr_ligand(working_directory_path, run_input_file_name)
         select_cmd = [
             "gmx", "select",
             "-s", run_input_file_name,
@@ -3472,6 +3511,7 @@ def _build_mmpbsa_index(working_directory_path: str, run_input_file_name: str,
     # is rejected outright ("Option specified multiple times"); the semicolon form
     # writes one group per selection, in the order given, so the receptor is
     # always group 0 and the ligand group 1.
+    _require_tpr_ligand(working_directory_path, run_input_file_name)
     cmd = [
         "gmx", "select",
         "-s", run_input_file_name,
@@ -3551,15 +3591,8 @@ def on_run_mmpbsa(working_directory_path: str, run_input_file_name: str,
         _build_mmpbsa_index(working_directory_path, run_input_file_name, receptor_selection,
                             ligand_selection, mmpbsa_index_file_name)
 
-        # gmx_MMPBSA scatters dozens of _GMXMMPBSA_* scratch files, so it runs in a
-        # subdirectory. The file listing skips directories, so they stay out of the
-        # file table; only the results are copied back out.
-        # Run in the job directory itself, not a scratch subdirectory. A topology
-        # is not self-contained: it #includes ligand_GMX.itp, posre.itp and
-        # whatever else sits beside it, resolved relative to the working
-        # directory. Copying the named inputs somewhere else leaves those behind
-        # and the run dies in the preprocessor. The scratch files gmx_MMPBSA
-        # leaves are hidden from the file listing instead.
+        # Run beside the topology so relative includes resolve. The file table
+        # filters out the converter's _GMXMMPBSA_* scratch files.
         cmd = [
             executable, "-O", "-nogui",
             "-i", mmpbsa_input_file_name,
@@ -3873,6 +3906,7 @@ def protein_ligand_complex_md_simulation_tab_content() -> None:
             with gr.Column(scale=1):
                 working_directory_dropdown = gr.Dropdown(label="Working Directory", choices=get_working_directories(), value="md", allow_custom_value=True)
                 working_directory_path_state = gr.State()
+                selected_analysis_inputs_state = gr.State()
                 open_working_directory_button = gr.Button(value="Create/Open Working Directory")
                 working_directory_file_list_state = gr.State()
                 working_directory_file_dataframe = gr.Dataframe(label="Files in Working Directory", headers=["File", "Type", "Modified"], max_height=360, interactive=False)
@@ -3940,7 +3974,9 @@ def protein_ligand_complex_md_simulation_tab_content() -> None:
                                     generate_protein_topology_button = gr.Button(value="Generate Topology")
                     with gr.Column(scale=1):
                         with gr.Accordion(label="Generate Ligand Topology", open=False):
-                            with gr.Row():
+                            ligand_topology_method_radio = gr.Radio(
+                                ["ACPYPE", "CGenFF"], value="ACPYPE", label="Topology method")
+                            with gr.Row() as acpype_controls:
                                 with gr.Column():
                                     ligand_topology_input_file_name_dropdown = gr.Dropdown(label="Input File Name", choices=[], value=None)
                                     ligand_output_file_name_textbox = gr.Textbox(label="Output File Name", value="ligand")
@@ -3949,6 +3985,11 @@ def protein_ligand_complex_md_simulation_tab_content() -> None:
                                     ligand_force_field_dropdown = gr.Dropdown(label="Ligand Force Field", choices=[("GAFF1", "gaff"), ("GAFF2", "gaff2")], value="gaff")
                                     generate_ligand_topology_button = gr.Button(value="Generate Topology")
                                     gr.Markdown("GAFF is an AMBER-family force field. Pairing it with a CHARMM protein force field is inconsistent; CGenFF is the CHARMM-compatible choice for ligands.")
+                            with gr.Row(visible=False) as cgenff_controls:
+                                cgenff_upload = gr.UploadButton(
+                                    "Upload CGenFF ZIP or topology files", type="filepath",
+                                    file_count="multiple", file_types=[".zip", ".top", ".itp", ".prm"],
+                                    interactive=False)
                 with gr.Accordion(label="Merge Structures and Topolopies", open=False):
                     with gr.Row():
                         with gr.Column():
@@ -4043,7 +4084,7 @@ def protein_ligand_complex_md_simulation_tab_content() -> None:
                     with gr.Row():
                         with gr.Column():    
                             with gr.Row():
-                                gr.Markdown("***Run energy minimization***")
+                                gr.Markdown("***Run energy minimization on CPU***")
                             with gr.Row():
                                 with gr.Column():
                                     energy_minimization_run_input_file_dropdown = gr.Dropdown(label="Run Input File Name", choices=[], value=None)
@@ -4195,13 +4236,13 @@ def protein_ligand_complex_md_simulation_tab_content() -> None:
                             fix_traj_run_input_file_name_dropdown = gr.Dropdown(label="Run Input File Name", choices=[], value=None)
                         with gr.Column(scale=3):    
                             with gr.Row():
-                                gr.Markdown("***Make molecules whole***")
+                                gr.Markdown("***Make molecules whole and wrap solvent***")
                             with gr.Row():   
                                 make_mol_whole_input_traj_file_name_dropdown = gr.Dropdown(label="Input Trajectory File Name", choices=[], value=None)
                                 make_mol_whole_output_traj_file_name_textbox = gr.Textbox(label="Output Trajectory File Name", value="md_whole.xtc")
                                 make_mol_whole_button = gr.Button("Run")
                             with gr.Row():
-                                gr.Markdown("***Center protein in the box***")
+                                gr.Markdown("***Cluster and center the protein–ligand complex***")
                             with gr.Row():    
                                 center_protein_input_traj_file_name_dropdown = gr.Dropdown(label="Input Trajectory File Name", choices=[], value=None)
                                 center_protein_output_traj_file_name_textbox = gr.Textbox(label="Output Trajectory File Name", value="md_center.xtc")  
@@ -4219,7 +4260,9 @@ def protein_ligand_complex_md_simulation_tab_content() -> None:
                     with gr.Row():
                         with gr.Column(scale=1):
                             analysis_structure_file_name_dropdown = gr.Dropdown(label="Structure File Name", choices=[], value=None)
-                            analysis_input_traj_file_name_dropdown = gr.Dropdown(label="Input Trajectory File Name", choices=[], value=None)
+                            analysis_input_traj_file_name_dropdown = gr.Dropdown(
+                                label="Input Trajectory File Name", choices=[], value=None,
+                                info="Use the centered complex trajectory for RMSD and periodic distances. RMSD fits the protein backbone internally.")
                             analysis_run_input_file_name_dropdown = gr.Dropdown(label="Run Input File Name (.tpr)", choices=[], value=None)
                         with gr.Column(scale=3):
                             with gr.Accordion(label="RMSD (protein and ligand)", open=True):
@@ -4256,7 +4299,7 @@ def protein_ligand_complex_md_simulation_tab_content() -> None:
                                     ca_rmsf_export_button = gr.Button("Export Cα RMSF (.csv)")
                             with gr.Accordion(label="Solvent Accessible Surface Area", open=False):
                                 with gr.Row():
-                                    sasa_surface_selection_textbox = gr.Textbox(label="Surface Selection", value=f"group Protein or resname {LIGAND_RESNAME}", info="A bare word is read as an index group whose name can span several words, so combine with the explicit form: group Protein or resname LIG")
+                                    sasa_surface_selection_textbox = gr.Textbox(label="Surface Selection", value=f"group Protein or resname {LIGAND_RESNAME}")
                                     sasa_output_selection_textbox = gr.Textbox(label="Output Selection (optional)", value=f"resname {LIGAND_RESNAME}")
                                     sasa_probe_radius_slider = gr.Slider(label="Probe Radius (nm)", minimum=0.05, maximum=0.30, value=0.14, step=0.01)
                                 with gr.Row():
@@ -4278,7 +4321,7 @@ def protein_ligand_complex_md_simulation_tab_content() -> None:
                                             sasa_residue_export_button = gr.Button("Export per-residue (.csv)")
                             with gr.Accordion(label="Radius of Gyration", open=False):
                                 with gr.Row():
-                                    gyrate_selection_textbox = gr.Textbox(label="Selection", value="group Protein", info="A bare word is read as an index group whose name can span several words, so combine with the explicit form: group Protein or resname LIG")
+                                    gyrate_selection_textbox = gr.Textbox(label="Selection", value="group Protein")
                                     gyrate_mode_dropdown = gr.Dropdown(label="Weighting", choices=["mass", "charge", "geometry"], value="mass")
                                     gyrate_output_file_name_textbox = gr.Textbox(label="Output File Name", value="gyrate.xvg")
                                     gyrate_analyze_button = gr.Button("Run", variant="primary")
@@ -4289,7 +4332,7 @@ def protein_ligand_complex_md_simulation_tab_content() -> None:
                                     gyrate_export_button = gr.Button("Export gyration (.csv)")
                             with gr.Accordion(label="Principal Component Analysis", open=False):
                                 with gr.Row():
-                                    pca_selection_textbox = gr.Textbox(label="Selection", value="group Backbone", info="A bare word is read as an index group whose name can span several words, so combine with the explicit form: group Protein or resname LIG")
+                                    pca_selection_textbox = gr.Textbox(label="Selection", value="group Backbone")
                                     pca_first_eigenvector_slider = gr.Slider(label="First Eigenvector", minimum=1, maximum=10, value=1, step=1)
                                     pca_second_eigenvector_slider = gr.Slider(label="Second Eigenvector", minimum=2, maximum=20, value=2, step=1)
                                     pca_analyze_button = gr.Button("Run", variant="primary")
@@ -4325,7 +4368,7 @@ def protein_ligand_complex_md_simulation_tab_content() -> None:
                             with gr.Accordion(label="MM-PBSA / MM-GBSA Binding Energy", open=False):
                                 mmpbsa_availability_markdown = gr.Markdown(get_gmx_mmpbsa_unavailable_reason() or "")
                                 with gr.Row():
-                                    mmpbsa_receptor_selection_textbox = gr.Textbox(label="Receptor Selection", value="group Protein", info="A bare word is read as an index group whose name can span several words, so combine with the explicit form: group Protein or resname LIG")
+                                    mmpbsa_receptor_selection_textbox = gr.Textbox(label="Receptor Selection", value="group Protein")
                                     mmpbsa_ligand_selection_textbox = gr.Textbox(label="Ligand Selection", value=f"resname {LIGAND_RESNAME}")
                                     mmpbsa_input_topology_file_name_dropdown = gr.Dropdown(label="Input Topology File Name", choices=[], value=None)
                                 with gr.Row():
@@ -4404,7 +4447,13 @@ def protein_ligand_complex_md_simulation_tab_content() -> None:
     open_working_directory_button.click(on_open_working_directory_and_reset_ui,
                                         working_directory_dropdown,
                                         working_directory_open_outputs)
-    working_directory_file_list_state.change(on_file_list_change, [working_directory_path_state,
+    analysis_inputs = [analysis_structure_file_name_dropdown, analysis_input_traj_file_name_dropdown,
+                       analysis_run_input_file_name_dropdown, mmpbsa_input_topology_file_name_dropdown]
+    gr.on(triggers=[component.input for component in analysis_inputs], fn=on_select_analysis_inputs,
+          inputs=[working_directory_path_state, *analysis_inputs], outputs=selected_analysis_inputs_state)
+    gr.on(triggers=[working_directory_file_list_state.change, working_directory_path_state.change,
+                    ligand_topology_method_radio.change],
+          fn=on_file_list_change, inputs=[working_directory_path_state,
                                                                    protein_structure_file_name_textbox, ligand_structure_file_name_textbox, protein_topology_output_file_name_textbox, ligand_output_file_name_textbox, protein_topology_output_topology_file_name_textbox,
                                                                    merge_structures_output_file_name_textbox, box_output_file_name_textbox, merge_topologies_output_file_name_textbox,
                                                                    solvation_output_file_name_textbox, solvation_output_topology_file_name_textbox,
@@ -4413,8 +4462,9 @@ def protein_ligand_complex_md_simulation_tab_content() -> None:
                                                                    nvt_equilibration_parameter_file_name_textbox, nvt_equilibration_run_input_file_name_textbox,
                                                                    npt_equilibration_parameter_file_name_textbox, npt_equilibration_run_input_file_name_textbox,
                                                                    prod_md_parameter_file_name_textbox, prod_md_run_input_file_name_textbox,
-                                                                   make_mol_whole_output_traj_file_name_textbox, center_protein_output_traj_file_name_textbox, fit_backbone_output_traj_file_name_textbox],
-                                             [working_directory_file_dataframe, protein_topology_input_file_name_dropdown, ligand_topology_input_file_name_dropdown,
+                                                                   make_mol_whole_output_traj_file_name_textbox, center_protein_output_traj_file_name_textbox, fit_backbone_output_traj_file_name_textbox,
+                                                                   selected_analysis_inputs_state, ligand_topology_method_radio],
+                                             outputs=[working_directory_file_dataframe, protein_topology_input_file_name_dropdown, ligand_topology_input_file_name_dropdown,
                                               merge_structures_protein_input_file_name_dropdown, merge_structures_ligand_input_file_name_dropdown, merge_topologies_protein_input_file_name_dropdown, merge_topologies_ligand_input_file_name_dropdown,
                                               box_input_file_name_dropdown, solvation_input_file_name_dropdown, solvation_input_topology_file_name_dropdown,
                                               generate_ions_input_file_name_dropdown, generate_ions_input_topology_file_name_dropdown, generate_ions_parameter_file_dropdown, generate_ions_run_input_file_dropdown,
@@ -4441,6 +4491,15 @@ def protein_ligand_complex_md_simulation_tab_content() -> None:
     protein_structure_file.upload(on_upload_protein_structure_file, [working_directory_path_state, protein_structure_file_name_textbox, protein_structure_file], [working_directory_file_list_state, status_markdown])
     ligand_structure_file.upload(on_upload_ligand_structure_file, [working_directory_path_state, ligand_structure_file_name_textbox, ligand_residue_name_textbox, ligand_structure_file], [working_directory_file_list_state, status_markdown])
     
+    protein_force_field_dropdown.change(
+        ligand_topology_method_for_field, protein_force_field_dropdown, ligand_topology_method_radio)
+    ligand_topology_method_radio.change(
+        ligand_topology_controls, ligand_topology_method_radio, [acpype_controls, cgenff_controls])
+    working_directory_path_state.change(lambda directory: gr.update(interactive=bool(directory)),
+                                        working_directory_path_state, cgenff_upload)
+    cgenff_upload.upload(on_upload_cgenff_topology,
+                         [working_directory_path_state, cgenff_upload],
+                         [working_directory_file_list_state, status_markdown])
     # Generate protein and ligand topology interaction
     generate_protein_topology_button.click(on_generate_protein_topology, [working_directory_path_state, protein_topology_input_file_name_dropdown, protein_topology_output_file_name_textbox, protein_topology_output_topology_file_name_textbox, protein_force_field_dropdown, water_model_dropdown, n_terminus_dropdown, c_terminus_dropdown], [working_directory_file_list_state, status_markdown])
     generate_ligand_topology_button.click(on_generate_ligand_topology, [working_directory_path_state, ligand_topology_input_file_name_dropdown, ligand_output_file_name_textbox, ligand_charge_slider, ligand_charge_model_dropdown, ligand_force_field_dropdown, protein_force_field_dropdown], [working_directory_file_list_state, status_markdown])
@@ -4470,7 +4529,12 @@ def protein_ligand_complex_md_simulation_tab_content() -> None:
     # Energy minimization interaction
     energy_minimization_parameter_file_button.click(on_generate_energy_minimization_mdp_file, [working_directory_path_state, energy_minimization_parameter_file_name_textbox, protein_force_field_dropdown], [working_directory_file_list_state, status_markdown])
     energy_minimization_run_input_file_button.click(on_generate_energy_minimization_tpr_file, [working_directory_path_state, energy_minimization_input_file_name_dropdown, energy_minimization_input_topology_file_name_dropdown, energy_minimization_parameter_file_dropdown, energy_minimization_run_input_file_name_textbox, max_warns_slider, protein_force_field_dropdown], [working_directory_file_list_state, status_markdown])
-    run_energy_minimization_button.click(on_run_energy_minimization, [working_directory_path_state, energy_minimization_run_input_file_dropdown, mpi_rank_slider, omp_threads_slider, use_gpu], [working_directory_file_list_state, status_markdown])
+    run_energy_minimization_button.click(
+        on_run_energy_minimization,
+        [working_directory_path_state, energy_minimization_run_input_file_dropdown,
+         mpi_rank_slider, omp_threads_slider, use_gpu],
+        [working_directory_file_list_state, status_markdown],
+        show_progress_on=[energy_minimization_run_input_file_dropdown, status_markdown])
 
     # NVT equilibration interaction
     nvt_equilibration_parameter_file_button.click(on_generate_nvt_equilibration_mdp_file, [working_directory_path_state, nvt_time_scale_slider, nvt_time_step_slider, nvt_temperature_slider, nvt_equilibration_parameter_file_name_textbox, protein_force_field_dropdown, nvt_random_seed_slider], [working_directory_file_list_state, status_markdown])

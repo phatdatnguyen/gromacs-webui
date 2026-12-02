@@ -3,11 +3,15 @@
 from __future__ import annotations
 
 import os
+from pathlib import Path
+import subprocess
+import sys
 import tempfile
 import unittest.mock
 
 import protein_ligand_complex_md_simulation as complex_workflow
 import protein_md_simulation as protein_workflow
+import utils
 from .testing_support import WorkingDirectoryTestCase
 
 
@@ -219,7 +223,7 @@ class AtomicWorkflowOutputTests(WorkingDirectoryTestCase):
         for name, content in expected.items():
             self.write(self.path(name), content)
 
-        def fail_after_partial_output(command, cwd):
+        def fail_after_partial_output(command, cwd, **kwargs):
             self.write(os.path.join(cwd, command[command.index("-o") + 1]),
                        "partial gro")
             self.write(os.path.join(cwd, command[command.index("-p") + 1]),
@@ -230,7 +234,7 @@ class AtomicWorkflowOutputTests(WorkingDirectoryTestCase):
         for module in (protein_workflow, complex_workflow):
             with self.subTest(module=module.__name__), \
                     unittest.mock.patch.object(
-                        module, "run_checked_command",
+                        utils, "run_checked_command",
                         side_effect=fail_after_partial_output):
                 _, status = module.on_generate_protein_topology(
                     self.working_directory_path, "protein.pdb", "protein.gro",
@@ -242,6 +246,63 @@ class AtomicWorkflowOutputTests(WorkingDirectoryTestCase):
                 self.assert_preserved(name, content)
             self.assertFalse(any(name.startswith(".pdb2gmx_stage_")
                                  for name in os.listdir(self.working_directory_path)))
+
+    def test_charmm_database_crash_retries_the_complete_job_in_a_clean_stage(self):
+        job = Path(self.working_directory_path)
+        prefix = (job / "gromacs").resolve()
+        database = prefix / "share" / "gromacs" / "top"
+        field = database / "charmm36.ff"
+        field.mkdir(parents=True)
+        (field / "forcefield.itp").touch()
+        (database / "residuetypes.dat").touch()
+        (job / "protein.pdb").write_text("HETATM    1  O   HOH A   1\n")
+        (job / "ligand.pdb").write_text("uploaded separately")
+        crash = (f"Data prefix:  {prefix}\n"
+                 f"Opening force field file {field}/cgenff.rtp\n")
+
+        def run(cmd, cwd, stdin_input, env, on_stderr_line=None):
+            stage = Path(cwd)
+            if cmd[0] == "gmx":
+                (stage / "partial.itp").touch()
+                return subprocess.CompletedProcess(cmd, -11, "", crash)
+            self.assertEqual(cmd[0], sys.executable)
+            self.assertFalse((stage / "partial.itp").exists())
+            self.assertEqual((stage / field.name).resolve(), field)
+            self.assertEqual(env["GMXLIB"].split(os.pathsep)[-1], str(database))
+            if cmd[cmd.index("-o") + 1].startswith(utils.PROBE_PDB2GMX_PREFIX):
+                menus = "Select start terminus type for GLY-1\n 0: None\n 1: GLY-NH3+\n"
+                return subprocess.CompletedProcess(cmd, 0, menus, "")
+            self.assertEqual(stdin_input, "1\n")
+            for name in ("protein.gro", "topology.top", "posre.itp"):
+                (stage / name).write_text("complete")
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+
+        with unittest.mock.patch.dict(os.environ, {"GROMACS_PDB2GMX_FALLBACK": sys.executable}), \
+                unittest.mock.patch.object(utils, "run_managed_command", side_effect=run) as runner:
+            files, status = complex_workflow.on_generate_protein_topology(
+                self.working_directory_path, "protein.pdb", "protein.gro", "topology.top",
+                "CHARMM36", "TIP3P", "GLY-NH3+", utils.DEFAULT_TERMINUS_CHOICE)
+
+        self.assertIn("generated successfully", status, status)
+        self.assertIn(sys.executable, status)
+        self.assertEqual(runner.call_count, 3)
+        self.assertIn("topology.top", files)
+        self.assertNotIn("partial.itp", files)
+        self.assertEqual((job / "ligand.pdb").read_text(), "uploaded separately")
+
+    def test_charmm_template_selection_requires_only_standard_protein_residues(self):
+        field = Path(self.path("charmm36.ff"))
+        field.mkdir()
+        (field / "cgenff.rtp").touch()
+        (field / "aminoacids.rtp").write_text("; created with charmm2gmx\n")
+        pdb = Path(self.path("protein.pdb"))
+        glycine = "ATOM      1  CA  GLY A   1\n"
+        pdb.write_text(glycine)
+        self.assertTrue(utils._can_use_charmm_protein_templates(pdb, field))
+        for record in ("HETATM    2  C   LIG A   2", "ATOM      2  CA  GLYXZ   2"):
+            with self.subTest(record=record):
+                pdb.write_text(glycine + record + "\n")
+                self.assertFalse(utils._can_use_charmm_protein_templates(pdb, field))
 
     def test_genion_group_probes_use_unique_private_directories(self):
         class Probe:

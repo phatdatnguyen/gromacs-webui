@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import os
 import unittest
+from pathlib import Path
 from unittest.mock import Mock, patch
 
 import MDAnalysis as mda
@@ -19,7 +20,7 @@ from matplotlib.figure import Figure
 import protein_ligand_complex_md_simulation as complex_workflow
 import protein_md_simulation as workflow
 import utils
-from .testing_support import (WorkingDirectoryTestCase, pdb_line,
+from .testing_support import (WorkingDirectoryTestCase, pdb_line, requires_gromacs,
                               write_structure_pdb, write_trajectory)
 
 
@@ -53,6 +54,52 @@ def rename_first_oxygen_as_sidechain(structure_path: str) -> None:
 
     with open(structure_path, "w") as handle:
         handle.writelines(lines)
+
+
+@requires_gromacs
+class ComplexImagingTests(WorkingDirectoryTestCase):
+    def test_triclinic_boundary_crossing_preserves_ligand_motion_and_system(self):
+        job = Path(self.working_directory_path)
+        groups = [("GLY", ["N", "CA", "C"]), ("LIG", ["C1", "C2"]), ("NA", ["NA"])]
+        positions = np.array([[10, 10, 10], [11, 11, 10], [12, 10, 10],
+                              [10, 10, 25], [11, 10, 25], [1, 2, 3]], dtype=float)
+        pdb = ["CRYST1   40.000   40.000   40.000  60.00  60.00  90.00 P 1           1"]
+        topology = ["[ defaults ]", "1 2", "[ atomtypes ]", "CT 12 0 A 0.3 0.1"]
+        index = 0
+        for resid, (resname, names) in enumerate(groups, 1):
+            topology.extend(["[ moleculetype ]", f"{resname} 1", "[ atoms ]"])
+            for atom, name in enumerate(names, 1):
+                topology.append(f"{atom} CT 1 {resname} {name} {atom} 0 12")
+                pdb.append(pdb_line(index + 1, name, resname, resid, *positions[index], "C"))
+                index += 1
+            if len(names) > 1:
+                topology.append("[ bonds ]")
+                topology.extend(f"{i} {i+1} 1 0.1 100" for i in range(1, len(names)))
+        topology.extend(["[ system ]", "Periodic complex", "[ molecules ]", "GLY 1", "LIG 1", "NA 1"])
+        (job / "system.pdb").write_text("\n".join(pdb + ["END", ""]))
+        (job / "test.top").write_text("\n".join(topology) + "\n")
+        (job / "test.mdp").write_text("integrator = steep\nnsteps = 0\n")
+        utils.run_checked_command(["gmx", "grompp", "-f", "test.mdp", "-c", "system.pdb",
+                                   "-p", "test.top", "-o", "test.tpr"], cwd=str(job))
+
+        cell = np.array([40, 40, 40, 60, 60, 90], dtype=np.float32)
+        crossed = positions.copy()
+        crossed[3:5] += mda.lib.mdamath.triclinic_vectors(cell)[2]
+        moved = crossed.copy()
+        moved[3:5, 0] += 2.0
+        write_frames(str(job / "system.pdb"), str(job / "wrapped.xtc"), [positions, crossed, moved], cell)
+        for callback, source, output in [
+                (complex_workflow.on_center_protein, "wrapped.xtc", "center.xtc"),
+                (complex_workflow.on_fit_backbone, "center.xtc", "fit.xtc")]:
+            files, status = callback(str(job), "test.tpr", source, output)
+            self.assertIn(output, files, status)
+            with mda.coordinates.core.reader(str(job / output)) as reader:
+                self.assertEqual((len(reader), reader.n_atoms), (3, 6))
+                for ts, dx in zip(reader, (0.0, 0.0, 2.0)):
+                    np.testing.assert_allclose(ts.positions[3] - ts.positions[0],
+                                               [dx, 0, 15], atol=0.03)
+                    np.testing.assert_allclose(ts.positions[4] - ts.positions[3],
+                                               [1, 0, 0], atol=0.03)
 
 
 class TrajectoryAnalysisTests(WorkingDirectoryTestCase):
@@ -127,7 +174,9 @@ class TrajectoryAnalysisTests(WorkingDirectoryTestCase):
                         for time, series in zip((0.0, 2.0), rows):
                             output.write(" ".join(map(str, [time, *series])) + "\n")
 
-                with patch.object(module, "get_gmx_group_input",
+                with patch.object(module, "list_gmx_index_groups",
+                                  return_value=[("LIG", 1), ("UNK", 2)]), \
+                        patch.object(module, "get_gmx_group_input",
                                   return_value="dynamic groups\n") as groups, \
                         patch.object(module, "run_checked_command",
                                      side_effect=write_rmsd_output) as run:
@@ -423,7 +472,9 @@ class TrajectoryAnalysisTests(WorkingDirectoryTestCase):
                 handle.write("0.0 0.25\n1.0 0.40\n")
             return Mock(returncode=0)
 
-        with patch.object(complex_workflow, "run_checked_command",
+        with patch.object(complex_workflow, "list_gmx_index_groups",
+                          return_value=[("LIG", 74)]), \
+                patch.object(complex_workflow, "run_checked_command",
                           side_effect=fake_run):
             frame, figure, status = complex_workflow.on_analyze_com_distance(
                 self.working_directory_path, "system.pdb", "traj.xtc", "md.tpr")
@@ -541,6 +592,16 @@ class AnalysisErrorTests(WorkingDirectoryTestCase):
                     self.assertIsNone(frame)
                     self.assertIsNone(figure)
                     self.assertIn("Error", self.plain_text(status))
+
+    def test_coordinate_only_analysis_rejects_legacy_unk(self):
+        write_structure_pdb(self.path("legacy.pdb"), n_residues=4, ions={"UNK": 1})
+        write_trajectory(self.path("legacy.pdb"), self.path("legacy.xtc"), n_frames=3)
+        for handler in (complex_workflow.on_analyze_rmsd, complex_workflow.on_analyze_com_distance,
+                        complex_workflow.on_analyze_min_distance):
+            with self.subTest(handler=handler.__name__):
+                frame, _, status = handler(self.working_directory_path, "legacy.pdb", "legacy.xtc")
+                self.assertIn("No residue named LIG", status)
+                self.assertIsNone(frame)
 
     def test_a_structure_without_a_ligand_names_the_problem(self):
         """The complex analyses select the ligand as LIG; say so when it is absent."""

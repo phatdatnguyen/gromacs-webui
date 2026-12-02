@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import contextvars
 import copy
 import io
 import os
@@ -14,6 +15,7 @@ import textwrap
 import time
 import unittest
 import unittest.mock
+from pathlib import Path
 
 import utils
 
@@ -53,6 +55,34 @@ class RunCheckedCommandTests(unittest.TestCase):
         result = utils.run_checked_command(self.python("print('hello')"))
         self.assertEqual(result.returncode, 0)
         self.assertIn("hello", result.stdout)
+
+    def test_live_stderr_progress_preserves_event_context_and_precedes_child_exit(self):
+        event = contextvars.ContextVar("event")
+        token = event.set("minimization")
+        self.addCleanup(event.reset, token)
+        with tempfile.TemporaryDirectory() as directory:
+            ack = Path(directory, "seen")
+            source = f"""
+                import sys, time
+                from pathlib import Path
+                sys.stderr.write("WARNING: example\\nStep= 1\\rStep= 2\\n")
+                sys.stderr.flush()
+                deadline = time.monotonic() + 5
+                while not Path({str(ack)!r}).exists() and time.monotonic() < deadline:
+                    time.sleep(0.01)
+                sys.exit(0 if Path({str(ack)!r}).exists() else 1)
+            """
+            lines = []
+
+            def receive(line):
+                lines.append((event.get(), line.strip()))
+                if line.strip() == "Step= 1":
+                    ack.touch()
+
+            result = utils.run_checked_command(self.python(source), on_stderr_line=receive)
+        self.assertEqual(lines, [("minimization", text) for text in
+                                ("WARNING: example", "Step= 1", "Step= 2")])
+        self.assertIn("WARNING: example", result.stderr)
 
     @unittest.skipUnless(os.name == "posix", "executable symlink requires POSIX")
     def test_successful_gromacs_warnings_are_printed_to_terminal_once(self):

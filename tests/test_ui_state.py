@@ -86,6 +86,34 @@ class WorkingDirectoryUIResetTests(WorkingDirectoryTestCase):
 
                 self.assertEqual(update["value"], "md.xtc")
 
+    def test_complex_analysis_keeps_selected_run_after_file_refresh(self):
+        for name in ("md_0", "md_1", "em"):
+            for suffix in (".tpr", ".gro", "_fit.xtc" if name != "em" else ".trr"):
+                with open(self.path(name + suffix), "w") as handle:
+                    handle.write("fixture")
+        os.utime(self.path("md_0.tpr"), (1, 1))
+        callback = complex_workflow.on_file_list_change
+        values = {name: None for name in inspect.signature(callback).parameters}
+        values.update(working_directory_path=self.working_directory_path,
+                      prod_md_run_input_file_name="md.tpr")
+        initial = callback(**values)
+        self.assertEqual([initial[i]["value"] for i in (35, 36, 39)],
+                         ["md_1.gro", "md_1_fit.xtc", "md_1.tpr"])
+        # A generic centered file could belong to either TPR. Prefer the
+        # run-specific centered trajectory once it exists.
+        with open(self.path("md_center.xtc"), "wb"):
+            pass
+        values["center_protein_output_traj_file_name"] = "md_center.xtc"
+        self.assertEqual(callback(**values)[36]["value"], "md_1_fit.xtc")
+        with open(self.path("md_1_center.xtc"), "wb"):
+            pass
+        self.assertEqual(callback(**values)[36]["value"], "md_1_center.xtc")
+        values["selected_analysis_inputs"] = complex_workflow.on_select_analysis_inputs(
+            self.working_directory_path, "md_0.gro", "md_0_fit.xtc", "md_0.tpr", None)
+        refresh = callback(**values)
+        self.assertEqual([refresh[i]["value"] for i in (35, 36, 39)],
+                         ["md_0.gro", "md_0_fit.xtc", "md_0.tpr"])
+
     def test_rmsd_and_rmsf_ui_callbacks_pass_the_analysis_tpr(self):
         import webui
 

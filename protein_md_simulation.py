@@ -1013,87 +1013,9 @@ def on_generate_protein_topology(working_directory_path: str, input_file_name: s
     """Run pdb2gmx, optionally choosing explicit N- and C-terminus patches."""
     try:
         _validate_force_field_water_model(force_field, water_model)
-        # The bundled amberGS directory is case-sensitive; the other displayed
-        # force-field names map to their lowercase directory identifiers.
-        force_field_id = "amberGS" if force_field.lower() == "ambergs" else force_field.lower()
-        # Isolate every pdb2gmx byproduct. The input and any job-local custom
-        # force-field directories are made available inside the stage, preserving
-        # the prior lookup behavior while keeping failed GRO/TOP/ITP output away
-        # from the last known-good files.
-        with reserve_working_directory_maintenance(working_directory_path), \
-                tempfile.TemporaryDirectory(
-                prefix=".pdb2gmx_stage_", dir=working_directory_path) as stage_directory:
-            stage_directory = os.path.abspath(stage_directory)
-            shutil.copy2(
-                os.path.join(working_directory_path, input_file_name),
-                os.path.join(stage_directory, input_file_name),
-            )
-            for entry in os.scandir(working_directory_path):
-                if entry.is_dir() and entry.name.lower().endswith(".ff"):
-                    os.symlink(os.path.abspath(entry.path),
-                               os.path.join(stage_directory, entry.name),
-                               target_is_directory=True)
-
-            # Plain output names keep generated #include directives portable
-            # after the complete artifact set is moved into the job root.
-            cmd = [
-                "gmx", "pdb2gmx",
-                "-f", input_file_name,
-                "-o", output_file_name,
-                "-p", output_topology_file_name,
-                "-i", "posre.itp",
-                "-ff", force_field_id,
-                "-water", water_model.lower(),
-                "-ignh"
-            ]
-
-            select_termini = (n_terminus != DEFAULT_TERMINUS_CHOICE
-                              or c_terminus != DEFAULT_TERMINUS_CHOICE)
-            if select_termini:
-                cmd.append("-ter")
-
-            print(f"Running command (in {stage_directory}): {' '.join(cmd)}")
-
-            if select_termini:
-                answers, resolved_termini = resolve_terminus_selections(
-                    cmd, stage_directory, n_terminus, c_terminus)
-
-            if select_termini and answers is None:
-                # The AMBER ports, for example, patch termini through renamed terminal
-                # residues and offer no menu, so run without -ter instead of failing.
-                cmd.remove("-ter")
-                run_checked_command(cmd, cwd=stage_directory)
-                status = ("Topology generated successfully. This force field offers no "
-                          "terminus selection, so its own default termini were applied.")
-            elif select_termini:
-                process = run_managed_command(
-                    cmd, cwd=stage_directory, stdin_input=answers)
-                stderr = process.stderr
-
-                if process.returncode != 0:
-                    raise Exception(stderr)
-
-                status = ("Topology generated successfully. Termini: "
-                          + ", ".join(resolved_termini) + ".")
-            else:
-                run_checked_command(cmd, cwd=stage_directory)
-                status = "Topology generated successfully."
-
-            staged_outputs = [
-                os.path.join(stage_directory, output_file_name),
-                os.path.join(stage_directory, output_topology_file_name),
-            ]
-            staged_outputs.extend(
-                entry.path for entry in os.scandir(stage_directory)
-                if entry.is_file() and entry.name.lower().endswith(".itp")
-            )
-            # dict.fromkeys avoids listing an explicitly named .itp twice if a
-            # future UI permits one as a principal output.
-            _publish_staged_files([
-                (staged_path,
-                 os.path.join(working_directory_path, os.path.basename(staged_path)))
-                for staged_path in dict.fromkeys(staged_outputs)
-            ])
+        status = generate_protein_topology_files(
+            working_directory_path, input_file_name, output_file_name, output_topology_file_name,
+            force_field, water_model, n_terminus, c_terminus, _publish_staged_files)
     except Exception as exc:
         status = "Error generating topology!\n" + str(exc)
         return get_files_in_working_directory(working_directory_path), "<span style='color:red;'>" + status + "</span>"
@@ -1416,46 +1338,16 @@ def on_generate_energy_minimization_tpr_file(working_directory_path: str, input_
     return get_files_in_working_directory(working_directory_path), f"<span style='color:{color};'>" + status + "</span>"
 
 def on_run_energy_minimization(working_directory_path: str, run_input_file_name: str, mpi_rank: int,
-                               omp_threads: int, use_gpu: bool) -> tuple[list[str], str]:
-    """Run mdrun for energy minimisation and wait for it to finish.
-
-    use_gpu is deliberately ignored: GROMACS cannot run PME on the GPU during
-    energy minimisation, so this step always stays on the CPU."""
-    job_key = None
-    claimed = False
+                               omp_threads: int, use_gpu: bool, progress=gr.Progress()) -> tuple[list[str], str]:
+    """Minimize on CPU regardless of the GPU setting for dynamics."""
     try:
         mpi_rank, omp_threads = _validate_mdrun_resources(mpi_rank, omp_threads)
-        base_name = os.path.splitext(run_input_file_name)[0]
-        job_key = get_process_job_key(working_directory_path, base_name)
-        claimed, _ = reserve_process_job(job_key)
-        if not claimed:
-            raise WorkingDirectoryBusyError(
-                "Another process or file operation is already using this output."
-            )
-        reserve_process_resources(job_key, mpi_rank, omp_threads, False)
-
-        # Every mdrun runs from the job directory with plain file names. -deffnm
-        # would place its own outputs correctly either way, but the PDBs mdrun
-        # dumps when constraints fail (step<n>b.pdb / step<n>c.pdb) have hardcoded
-        # names and no flag to redirect them, so they follow the working directory.
-        cmd = [
-            "gmx", "mdrun",
-            "-deffnm", base_name,
-            "-ntmpi", str(mpi_rank),
-            "-ntomp", str(omp_threads),
-            "-v"
-        ] + get_cpu_only_mdrun_options()
-
-        run_checked_command(cmd, cwd=working_directory_path)
-        status = "Energy minimization completed successfully."
+        color, status = run_cpu_energy_minimization(
+            working_directory_path, run_input_file_name, mpi_rank, omp_threads, progress)
     except Exception as exc:
-        status = "Error during energy minimization!\n" + str(exc)
-        return get_files_in_working_directory(working_directory_path), "<span style='color:red;'>" + status + "</span>"
-    finally:
-        if claimed:
-            release_process_job(job_key)
-        
-    return get_files_in_working_directory(working_directory_path), "<span style='color:green;'>" + status + "</span>"
+        color, status = "red", f"Error during energy minimization!\n{exc}"
+    return get_files_in_working_directory(working_directory_path), f"<span style='color:{color};'>{html.escape(status)}</span>"
+
 
 def on_generate_nvt_equilibration_mdp_file(working_directory_path: str, time_scale: float, time_step: float,
                                            temperature: float, parameter_file_name: str,
@@ -1681,7 +1573,8 @@ def on_run_nvt_equilibration(working_directory_path: str, run_input_file_name: s
         print(f"Running command: {' '.join(cmd)}")
 
         proc = subprocess.Popen(cmd, cwd=working_directory_path, text=True,
-                                start_new_session=True)
+                                start_new_session=True,
+                                env=get_mdrun_environment(use_gpu, mpi_rank, omp_threads))
         _activate_process(proc, process_state, job_key, "NVT equilibration",
                           working_directory_path, f"See {base_name}.log for details.")
 
@@ -1821,7 +1714,8 @@ def on_run_npt_equilibration(working_directory_path: str, run_input_file_name: s
         print(f"Running command: {' '.join(cmd)}")
 
         proc = subprocess.Popen(cmd, cwd=working_directory_path, text=True,
-                                start_new_session=True)
+                                start_new_session=True,
+                                env=get_mdrun_environment(use_gpu, mpi_rank, omp_threads))
         _activate_process(proc, process_state, job_key, "NPT equilibration",
                           working_directory_path, f"See {base_name}.log for details.")
 
@@ -2044,7 +1938,8 @@ def on_run_prod_md(working_directory_path: str, run_input_file_name: str, mpi_ra
             print(f"Running command: {' '.join(cmd)}")
 
             proc = subprocess.Popen(cmd, cwd=working_directory_path, text=True,
-                                    start_new_session=True)
+                                    start_new_session=True,
+                                    env=get_mdrun_environment(use_gpu, mpi_rank, omp_threads))
         _activate_process(proc, process_state, job_key, "Production MD",
                           working_directory_path, f"See {base_name}.log for details.")
 
@@ -2140,7 +2035,8 @@ def on_continue_prod_md(working_directory_path: str, run_input_file_name: str, c
         print(f"Running command: {' '.join(cmd)}")
 
         proc = subprocess.Popen(cmd, cwd=working_directory_path, text=True,
-                                start_new_session=True)
+                                start_new_session=True,
+                                env=get_mdrun_environment(use_gpu, mpi_rank, omp_threads))
         _activate_process(proc, process_state, job_key, "Production MD",
                           working_directory_path, f"See {base_name}.log for details.")
 
@@ -2798,7 +2694,7 @@ def protein_md_simulation_tab_content() -> None:
                     with gr.Row():
                         with gr.Column():    
                             with gr.Row():
-                                gr.Markdown("***Run energy minimization***")
+                                gr.Markdown("***Run energy minimization on CPU***")
                             with gr.Row():
                                 with gr.Column():
                                     energy_minimization_run_input_file_dropdown = gr.Dropdown(label="Run Input File Name", choices=[], value=None)
@@ -3132,7 +3028,12 @@ def protein_md_simulation_tab_content() -> None:
     # Energy minimization interaction
     energy_minimization_parameter_file_button.click(on_generate_energy_minimization_mdp_file, [working_directory_path_state, energy_minimization_parameter_file_name_textbox, force_field_dropdown], [working_directory_file_list_state, status_markdown])
     energy_minimization_run_input_file_button.click(on_generate_energy_minimization_tpr_file, [working_directory_path_state, energy_minimization_input_file_name_dropdown, energy_minimization_input_topology_file_name_dropdown, energy_minimization_parameter_file_dropdown, energy_minimization_run_input_file_name_textbox, max_warns_slider, force_field_dropdown], [working_directory_file_list_state, status_markdown])
-    run_energy_minimization_button.click(on_run_energy_minimization, [working_directory_path_state, energy_minimization_run_input_file_dropdown, mpi_rank_slider, omp_threads_slider, use_gpu], [working_directory_file_list_state, status_markdown])
+    run_energy_minimization_button.click(
+        on_run_energy_minimization,
+        [working_directory_path_state, energy_minimization_run_input_file_dropdown,
+         mpi_rank_slider, omp_threads_slider, use_gpu],
+        [working_directory_file_list_state, status_markdown],
+        show_progress_on=[energy_minimization_run_input_file_dropdown, status_markdown])
 
     # NVT equilibration interaction
     nvt_equilibration_parameter_file_button.click(on_generate_nvt_equilibration_mdp_file, [working_directory_path_state, nvt_time_scale_slider, nvt_time_step_slider, nvt_temperature_slider, nvt_equilibration_parameter_file_name_textbox, force_field_dropdown, nvt_random_seed_slider], [working_directory_file_list_state, status_markdown])

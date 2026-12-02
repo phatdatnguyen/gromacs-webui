@@ -16,7 +16,8 @@ class GmxAnalysisCommandTests(WorkingDirectoryTestCase):
     """The command line, without needing GROMACS installed."""
 
     def capture(self, module, handler_name, *arguments):
-        with unittest.mock.patch.object(module, "run_checked_command") as run, \
+        with unittest.mock.patch.object(complex_workflow, "list_gmx_index_groups", return_value=[("LIG", 74)]), \
+                unittest.mock.patch.object(module, "run_checked_command") as run, \
                 unittest.mock.patch.object(module, "read_xvg") as read:
             read.return_value = {"frame": unittest.mock.MagicMock(), "title": "", "ylabel": ""}
             with unittest.mock.patch.object(module, "make_line_figure"):
@@ -80,8 +81,8 @@ class GmxAnalysisCommandTests(WorkingDirectoryTestCase):
     def test_a_gmx_failure_comes_back_as_a_red_status(self):
         for module in (workflow, complex_workflow):
             with self.subTest(module=module.__name__):
-                with unittest.mock.patch.object(module, "run_checked_command",
-                                                side_effect=Exception("gmx sasa failed")):
+                with unittest.mock.patch.object(complex_workflow, "list_gmx_index_groups", return_value=[("LIG", 74)]), \
+                        unittest.mock.patch.object(module, "run_checked_command", side_effect=Exception("gmx sasa failed")):
                     result = final_result(module.on_analyze_sasa(
                         self.working_directory_path, "md.tpr", "md.xtc", "protein", "", 0.14,
                         "sasa.xvg", "sasa_residue.xvg"))
@@ -95,7 +96,8 @@ class PcaCommandTests(WorkingDirectoryTestCase):
     """gmx covar and anaeig are legacy tools that prompt for two groups."""
 
     def capture(self, module, first=1, second=2, selection="backbone"):
-        with unittest.mock.patch.object(module, "run_checked_command") as run, \
+        with unittest.mock.patch.object(complex_workflow, "list_gmx_index_groups", return_value=[("LIG", 74)]), \
+                unittest.mock.patch.object(module, "run_checked_command") as run, \
                 unittest.mock.patch.object(module, "read_xvg") as read, \
                 unittest.mock.patch.object(module, "make_scree_figure"), \
                 unittest.mock.patch.object(module, "make_scatter_figure"):
@@ -105,6 +107,25 @@ class PcaCommandTests(WorkingDirectoryTestCase):
                 self.working_directory_path, "md.tpr", "md.xtc", selection, first, second,
                 "pca_index.ndx", "pca_eigenvec.trr", "pca_eigenval.xvg", "pca_2dproj.xvg"))
         return [call.args[0] for call in run.call_args_list], run, streams[-1]
+
+    def test_complex_selections_require_the_canonical_ligand_in_the_tpr(self):
+        with unittest.mock.patch.object(complex_workflow, "list_gmx_index_groups",
+                                        return_value=[("Protein", 200), ("UNK", 74)]), \
+                unittest.mock.patch.object(complex_workflow, "run_checked_command") as run:
+            for handler, arguments in (
+                (complex_workflow.on_analyze_sasa, ("group Protein or resname UNK", "resname UNK",
+                                                    0.14, "sasa.xvg", "residue.xvg")),
+                (complex_workflow.on_analyze_gyrate, ("resname UNK", "mass", "gyrate.xvg")),
+                (complex_workflow.on_run_pca, ("resname UNK", 1, 2, "pca.ndx", "vec.trr",
+                                               "val.xvg", "proj.xvg")),
+            ):
+                with self.subTest(handler=handler.__name__):
+                    result = final_result(handler(self.working_directory_path, "md.tpr", "md.xtc", *arguments))
+                    self.assertIn("No residue named LIG", self.plain_text(result[-1]))
+            with self.assertRaisesRegex(ValueError, "No residue named LIG"):
+                complex_workflow._build_mmpbsa_index(self.working_directory_path, "md.tpr",
+                                                      "group Protein", "resname UNK", "groups.ndx")
+            run.assert_not_called()
 
     def test_it_runs_select_then_covar_then_anaeig(self):
         for module in (workflow, complex_workflow):
@@ -213,7 +234,7 @@ class SelectionCandidateTests(WorkingDirectoryTestCase):
     def test_the_ligand_is_named_with_its_atom_count(self):
         hint = self.candidates()
         self.assertIn("UNK (74 atoms)", hint)
-        self.assertIn("resname UNK", hint)
+        self.assertNotIn("resname UNK", hint)
 
     def test_standard_groups_and_ions_are_not_offered_as_ligands(self):
         hint = self.candidates()
@@ -235,16 +256,16 @@ class SelectionCandidateTests(WorkingDirectoryTestCase):
                 utils.describe_selection_candidates("md_0.tpr", self.working_directory_path), "")
 
     def test_a_failing_selection_gets_the_hint_appended(self):
-        completed = unittest.mock.MagicMock(stderr=MAKE_NDX_LISTING, stdout="")
+        completed = unittest.mock.MagicMock(stderr=MAKE_NDX_LISTING + " 20 LIG : 15 atoms\n", stdout="")
         for module in (workflow, complex_workflow):
             with self.subTest(module=module.__name__):
                 with unittest.mock.patch.object(
                         module, "run_checked_command",
-                        side_effect=Exception("Selection 'resname LIG' never matches any atoms.")), \
+                        side_effect=Exception("Selection 'resname ABC' never matches any atoms.")), \
                         unittest.mock.patch.object(utils, "run_checked_command",
                                                    return_value=completed):
                     _, _, _, status = final_result(module.on_analyze_gyrate(
-                        self.working_directory_path, "md_0.tpr", "md.xtc", "resname LIG",
+                        self.working_directory_path, "md_0.tpr", "md.xtc", "resname ABC",
                         "mass", "gyrate.xvg"))
 
                 text = self.plain_text(status)
@@ -298,8 +319,8 @@ class SelectionDefaultTests(unittest.TestCase):
         """The surface should be every non-solvent atom, so it must include the
         ligand: defaulting to protein alone silently understates the area."""
         surfaces = self.selection_textboxes()["Surface Selection"]
-        self.assertTrue(any("LIG" in value for value in surfaces),
-                        f"no surface default mentions the ligand: {surfaces}")
+        self.assertIn("group Protein or resname LIG", surfaces)
+        self.assertIn("resname LIG", self.selection_textboxes()["Ligand Selection"])
 
 
 class SingleStatusBlockTests(unittest.TestCase):
@@ -348,7 +369,8 @@ class SingleStatusBlockTests(unittest.TestCase):
 class MmpbsaIndexCommandTests(WorkingDirectoryTestCase):
     def test_both_groups_go_into_one_select_option(self):
         """gmx select rejects -select twice: "Option specified multiple times"."""
-        with unittest.mock.patch.object(complex_workflow, "run_checked_command") as run, \
+        with unittest.mock.patch.object(complex_workflow, "list_gmx_index_groups", return_value=[("LIG", 74)]), \
+                unittest.mock.patch.object(complex_workflow, "run_checked_command") as run, \
                 unittest.mock.patch("builtins.open",
                                     unittest.mock.mock_open(read_data="[ Protein ]\n1 2\n"
                                                                       "[ resname_LIG ]\n3\n")):
@@ -361,7 +383,8 @@ class MmpbsaIndexCommandTests(WorkingDirectoryTestCase):
         self.assertEqual(cmd[cmd.index("-select") + 1], "group Protein; resname LIG")
 
     def test_the_receptor_comes_first_so_cg_0_1_is_right(self):
-        with unittest.mock.patch.object(complex_workflow, "run_checked_command") as run, \
+        with unittest.mock.patch.object(complex_workflow, "list_gmx_index_groups", return_value=[("LIG", 74)]), \
+                unittest.mock.patch.object(complex_workflow, "run_checked_command") as run, \
                 unittest.mock.patch("builtins.open",
                                     unittest.mock.mock_open(read_data="[ Protein ]\n1 2\n"
                                                                       "[ resname_LIG ]\n3\n")):

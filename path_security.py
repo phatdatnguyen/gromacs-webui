@@ -108,20 +108,20 @@ CALLBACK_FILE_EXTENSION_CONTRACTS: dict[str, dict[str, tuple[str, ...]]] = {
     },
     "on_merge_structures": {
         "protein_input_file": (".gro",),
-        "ligand_input_file": (".gro",),
-        "ligand_topology_file": (".itp",),
+        "ligand_input_file": (".gro", ".pdb"),
+        "ligand_topology_file": (".itp", ".top"),
         "output_file": (".gro",),
     },
     "on_merge_topologies": {
         "protein_input_file": (".top",),
-        "ligand_input_file": (".itp",),
-        "ligand_structure_file": (".gro",),
+        "ligand_input_file": (".itp", ".top"),
+        "ligand_structure_file": (".gro", ".pdb"),
         "output_file": (".top",),
     },
     "on_merge_topology": {
         "protein_input_file": (".top",),
-        "ligand_input_file": (".itp",),
-        "ligand_structure_file": (".gro",),
+        "ligand_input_file": (".itp", ".top"),
+        "ligand_structure_file": (".gro", ".pdb"),
         "output_file": (".top",),
     },
     "on_generate_simulation_box": {

@@ -114,8 +114,7 @@ it goes in its own environment beside `gromacs-env` and is called as an external
 command. Nothing here imports it, so the two dependency sets never meet.
 
 ```
-conda create -p ./gmx-mmpbsa-env python=3.9
-conda install -p ./gmx-mmpbsa-env -c conda-forge gmx_mmpbsa
+conda create -p ./gmx-mmpbsa-env -c conda-forge gmx_mmpbsa=1.6.5
 ```
 
 `./gmx-mmpbsa-env` is found automatically, so nothing else is needed. To use an
@@ -129,10 +128,24 @@ export GMX_MMPBSA_EXECUTABLE=/path/to/env/bin/gmx_MMPBSA
 The MM-PBSA panel explains what to install if it cannot find the binary, and the
 rest of the application works without it.
 
-If `conda install` exits with a segmentation fault partway through, simply run it
-again — the transaction is resumable and the second attempt usually completes.
+Version 1.6.3 can raise `ValueError: math domain error` in `get_corrstd` during
+report generation. Version 1.6.5 handles the rounding error in that calculation.
+If a run stops during topology conversion, the WebUI writes the converter's
+output to `mmpbsa_run.log` in the working directory.
 
 ## Analysis
+
+For a protein–ligand complex, use **Fix MD Trajectory** with the production TPR.
+The first step makes molecules whole and packs the solvent. The centering step
+uses `gmx trjconv -pbc cluster` on the protein and ligand (`LIG`) and writes
+the entire system. This chooses periodic copies frame by frame and preserves
+ligand motion relative to the receptor.
+
+Use the centered trajectory for ligand RMSD, COM distance and minimum distance.
+Its coordinates and periodic box share the same orientation. The optional
+backbone fit produces a trajectory for viewing. To repair an older run, repeat
+the centering step on its whole or previously centered trajectory, then repeat
+the fit if needed. Start from a trajectory saved before rotational fitting.
 
 The **MD Trajectory Analysis** section of each tab runs one analysis per button,
 so any of them can be re-run on its own:
@@ -165,11 +178,36 @@ alongside the `.csv` each panel exports; RMSD/RMSF scratch output is cleaned onc
 the plot is ready. They show the command they are running in their status line
 while it runs, since SASA and PCA over a long trajectory take minutes.
 
-The analyses locate the ligand as `resname LIG`, so the complex tab rewrites the
-ligand's residue name to `LIG` when you upload it. **Ligand Residue Name** only
-needs changing when the uploaded file holds more than the ligand; if the name is
-not present in the file, every atom in it is treated as ligand, which also covers
-files whose residue name field is empty.
+The complex workflow uses `resname LIG` for ligand analysis. On upload,
+**Ligand Residue Name** identifies which atoms to rename to `LIG`. If the
+specified name is absent, the app treats the whole file as ligand.
+
+### Analyze an archived UNK complex
+
+Open `legacy_unk_analysis.ipynb` with the project’s Jupyter environment. Set
+`PROJECT_ROOT` to the WebUI checkout if you move the notebook. Set `JOB` and
+`RUN` in the first code cell, then run the cells in order. The example uses the
+original `3BAJ_5a/md_1` production trajectory.
+The notebook images the complex and runs the same nine analyses using `UNK`.
+Set `RUN_MMPBSA = True` to include the optional binding-energy calculation.
+Tables, plots and the corrected trajectory go under `legacy_analysis/<run>/` in
+the archived job by default. Set `OUT` elsewhere to keep the archive read-only.
+
+### CGenFF ligand topology
+
+In **Generate Ligand Topology**, selecting a CHARMM protein force field selects
+**CGenFF**. Upload the GROMACS-format ZIP from CGenFF. The app stores the
+original topology as `ligand.top`, reads the ligand-specific parameters it
+references, and makes its matching PDB available as `ligand_cgenff.pdb`.
+An existing ligand PDB remains the default docked pose. You can also upload a
+loose `.top` together with its referenced `.itp` or `.prm` files.
+
+Use **Merge structure** and **Merge topology** with the chosen pose and
+`ligand.top`. The app checks atom order and creates `ligand_cgenff.itp` for the
+complex. Ligand position restraints apply under `POSRES_LIG`. If the export
+references `posre.itp` and omits it, the app uses 1000 kJ/mol/nm² restraints
+on ligand heavy atoms when their masses are supplied. Upload the export's own
+`posre.itp` to use its restraint definitions.
 
 ## Start web UI
 To start the web UI:
@@ -189,9 +227,30 @@ data/protein_ligand_complex_md/<job>/
 This prevents a protein-only job from appearing in the complex workflow (and
 vice versa). Both directories are created automatically when the app starts.
 
-An edited AMBER/OPLS MDP may set `DispCorr = no`. The WebUI permits that expert
-choice and shows the resulting long-range-dispersion warning in both the browser
-status and server terminal instead of blocking `grompp`.
+If `pdb2gmx` crashes while reading the CHARMM36 residue database, the WebUI
+can retry protein topology generation with the GROMACS executable in
+`gmx-mmpbsa-env/bin/gmx`. For a PDB containing only standard amino acids and
+a split CHARMM36 installation, the retry loads its protein residue templates
+and can also run with the primary executable. Mixed structures and job-local
+force fields use their full databases. The status reports the executable used.
+To select a different fallback installation,
+set `GROMACS_PDB2GMX_FALLBACK` to the absolute path of its `gmx` executable.
+
+Both workflows generate energy-minimization MDPs with `DispCorr = no` for all
+force fields. AMBER and OPLS equilibration and production MDPs default to
+`DispCorr = EnerPres`. When an AMBER or OPLS MDP disables the correction, the
+WebUI shows a warning in the browser and server terminal and proceeds with `grompp`.
+
+Energy minimization runs on CPU regardless of the **Use GPU** checkbox.
+Both workflows use one MPI rank with domain decomposition disabled to avoid
+a GROMACS 2026.4 crash when writing the final coordinates. The product of
+**MPI Ranks** and **OpenMP Threads** sets the OpenMP thread count for this step,
+up to 128. During minimization the browser shows the current step, maximum
+force and target. GROMACS warnings appear in the server terminal as they occur.
+
+Single-rank CPU equilibration and production runs also disable domain
+decomposition. All MD runs set the child process’s OpenMP thread count to the
+value selected in the WebUI.
 
 An edited AMBER MDP may likewise set `coulombtype = Cut-off` (GROMACS also
 accepts `cutoff`). The WebUI permits that explicit expert choice but warns that

@@ -484,7 +484,7 @@ class WorkflowSafetyContractTests(WorkingDirectoryTestCase):
                 self.assertIn("2 warning", self.plain_text(status))
 
     def test_amber_dispcorr_no_reaches_every_grompp_handler_with_warning(self):
-        """DispCorr=no is an expert choice, not a preprocessing failure."""
+        """Both workflows report the effect of disabling the correction."""
         with open(self.path("topol.top"), "w") as handle:
             handle.write('#include "amber99sb-ildn.ff/forcefield.itp"\n')
         with open(self.path("step.mdp"), "w") as handle:
@@ -508,7 +508,7 @@ class WorkflowSafetyContractTests(WorkingDirectoryTestCase):
                 plain_status = self.plain_text(status)
                 self.assertIn("generated successfully", plain_status)
                 self.assertIn("DispCorr=no", plain_status)
-                self.assertIn("allowed by explicit user choice", plain_status)
+                self.assertIn("energy and virial", plain_status)
 
     def test_protein_production_rejects_an_nnpot_mdp_before_grompp(self):
         with open(self.path("topol.top"), "w") as handle:
@@ -1929,18 +1929,42 @@ class EnergyMinimizationHardwareTests(WorkingDirectoryTestCase):
     """GROMACS has no GPU PME for the minimisers, so this step must stay on the CPU."""
 
     def run_minimization(self, module, use_gpu):
-        with unittest.mock.patch.object(module, "run_checked_command") as run:
-            module.on_run_energy_minimization(self.working_directory_path, "em.tpr", 1, 4, use_gpu)
-        return run.call_args.args[0]
+        with unittest.mock.patch.object(utils, "run_checked_command") as run:
+            module.on_run_energy_minimization(self.working_directory_path, "em.tpr", 2, 2, use_gpu)
+        return run.call_args
 
-    def test_the_command_never_asks_for_a_gpu(self):
+    def test_cpu_slots_use_openmp_without_domain_decomposition(self):
         for module in (workflow, complex_workflow):
             for use_gpu in (True, False):
                 with self.subTest(module=module.__name__, use_gpu=use_gpu):
-                    cmd = self.run_minimization(module, use_gpu)
+                    call = self.run_minimization(module, use_gpu)
+                    cmd = call.args[0]
                     self.assertNotIn("gpu", cmd)
                     for task in ("-nb", "-pme", "-bonded"):
                         self.assertEqual(cmd[cmd.index(task) + 1], "cpu")
+                    self.assertEqual(cmd[cmd.index("-ntmpi") + 1], "1")
+                    self.assertEqual(cmd[cmd.index("-ntomp") + 1], "4")
+                    self.assertEqual(call.kwargs["env"]["GMX_DD_SINGLE_RANK"], "0")
+                    self.assertEqual(call.kwargs["env"]["OMP_NUM_THREADS"], "4")
+
+    def test_progress_and_final_status_when_the_step_limit_is_reached(self):
+        progress = unittest.mock.Mock()
+
+        def simulate_mdrun(*args, on_stderr_line, **kwargs):
+            for line in ("Tolerance (Fmax) = 1000", "Step= 5, Dmax= 0.01 nm, Fmax= 2400, atom= 7",
+                         "writing lowest energy coordinates.",
+                         "Steepest Descents did not converge to Fmax < 1000 in 5 steps.",
+                         "Maximum force = 2400 on atom 7"):
+                on_stderr_line(line + "\n")
+
+        with unittest.mock.patch.object(utils, "run_checked_command", side_effect=simulate_mdrun):
+            _, status = workflow.on_run_energy_minimization(
+                self.working_directory_path, "em.tpr", 1, 1, False, progress)
+        progress.assert_any_call((5, None), desc="Step 5 · Fmax 2400 · target 1000")
+        progress.assert_any_call((0, None), desc="Writing minimized coordinates")
+        self.assertIn("color:orange", status)
+        self.assertIn("did not converge", status)
+        self.assertIn("Maximum force", status)
 
 
 class NNPotUiTests(unittest.TestCase):
@@ -2150,6 +2174,7 @@ class GpuCheckboxTests(WorkingDirectoryTestCase):
                 unittest.mock.patch.object(
                     module, preflight_name,
                     return_value=preflight_result), \
+                unittest.mock.patch.dict(os.environ, {"OMP_NUM_THREADS": "8"}), \
                 unittest.mock.patch.object(module, "threading"):
             handler(**arguments)
             self.last_launch_kwargs = fake_subprocess.Popen.call_args.kwargs
@@ -2165,6 +2190,9 @@ class GpuCheckboxTests(WorkingDirectoryTestCase):
             for handler_name in self.RUN_HANDLERS:
                 with self.subTest(module=module.__name__, handler=handler_name):
                     cmd = self.launch(module, handler_name, use_gpu=False)
+                    env = self.last_launch_kwargs["env"]
+                    self.assertEqual(env["GMX_DD_SINGLE_RANK"], "0")
+                    self.assertEqual(env["OMP_NUM_THREADS"], cmd[cmd.index("-ntomp") + 1])
                     self.assertNotIn("gpu", cmd)
                     for task in ("-nb", "-pme", "-bonded"):
                         self.assertTaskAssignment(cmd, task, "cpu")
@@ -2227,7 +2255,8 @@ class GpuCheckboxTests(WorkingDirectoryTestCase):
                     complex_workflow, handler_name, use_gpu=True, nnpot=True,
                     tpr_nnpot=False)
                 self.assertTaskAssignment(cmd, "-nb", "gpu")
-                self.assertIsNone(self.last_launch_kwargs["env"])
+                self.assertEqual(self.last_launch_kwargs["env"].get("GMX_NN_DEVICE"),
+                                 os.environ.get("GMX_NN_DEVICE"))
 
     def test_an_unsafe_legacy_tpr_is_rejected_before_mdrun(self):
         for handler_name in ("on_run_prod_md", "on_continue_prod_md"):
@@ -2310,6 +2339,8 @@ class MdrunWorkingDirectoryTests(WorkingDirectoryTestCase):
                 arguments[name] = "md.tpr"
             elif name == "checkpoint_file_name":
                 arguments[name] = "md.cpt"
+            elif name == "progress":
+                continue
             elif parameter.annotation is bool:
                 arguments[name] = True
             else:
@@ -2326,8 +2357,9 @@ class MdrunWorkingDirectoryTests(WorkingDirectoryTestCase):
         preflight_result = (
             None if module is workflow
             else bool(arguments.get("prod_md_nnpot_active")))
+        runner_module = utils if handler_name == "on_run_energy_minimization" else module
         with unittest.mock.patch.object(module, "subprocess") as fake_subprocess, \
-                unittest.mock.patch.object(module, "run_checked_command") as run, \
+                unittest.mock.patch.object(runner_module, "run_checked_command") as run, \
                 unittest.mock.patch.object(
                     module, preflight_name,
                     return_value=preflight_result), \

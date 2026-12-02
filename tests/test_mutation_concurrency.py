@@ -406,13 +406,17 @@ class AtomicDirectWriteTests(WorkingDirectoryCase):
                         handle.write(b"known-good trajectory")
 
                     def fail_after_partial_output(command, **_kwargs):
+                        if command[:2] == ["gmx", "select"]:
+                            # The complex workflow builds a private cluster index first.
+                            return
                         output = command[command.index("-o") + 1]
                         with open(output, "wb") as handle:
                             handle.write(b"partial")
                         raise RuntimeError("trjconv failed")
 
-                    with mock.patch.object(
-                            module, "get_gmx_group_input", return_value="0\n"), \
+                    with mock.patch.object(complex_workflow, "_require_tpr_ligand", return_value=None), \
+                            mock.patch.object(
+                                module, "get_gmx_group_input", return_value="0\n"), \
                             mock.patch.object(
                                 module, "run_checked_command",
                                 side_effect=fail_after_partial_output):
@@ -437,7 +441,7 @@ class EnergyMinimisationReservationTests(WorkingDirectoryCase):
 
         for module in (protein_workflow, complex_workflow):
             with self.subTest(module=module.__name__), \
-                    mock.patch.object(module, "run_checked_command") as run:
+                    mock.patch.object(utils, "run_checked_command") as run:
                 _, status = module.on_run_energy_minimization(
                     self.directory, "em.tpr", 1, 1, False)
                 run.assert_not_called()
@@ -455,7 +459,7 @@ class EnergyMinimisationReservationTests(WorkingDirectoryCase):
                     self.assertIsNone(active)
 
                 with mock.patch.object(
-                        module, "run_checked_command", side_effect=observe_reservation):
+                        utils, "run_checked_command", side_effect=observe_reservation):
                     _, status = module.on_run_energy_minimization(
                         self.directory, "em.tpr", 1, 1, False)
                 self.assertIn("completed successfully", status)
@@ -470,7 +474,7 @@ class EnergyMinimisationReservationTests(WorkingDirectoryCase):
 
         for module in (protein_workflow, complex_workflow):
             with self.subTest(module=module.__name__), mock.patch.object(
-                    module, "run_checked_command", side_effect=RuntimeError("failed")):
+                    utils, "run_checked_command", side_effect=RuntimeError("failed")):
                 _, status = module.on_run_energy_minimization(
                     self.directory, "em.tpr", 1, 1, False)
                 self.assertIn("failed", status)
@@ -485,7 +489,7 @@ class EnergyMinimisationReservationTests(WorkingDirectoryCase):
             results: list[tuple[list[str], str]] = []
             with self.subTest(module=module.__name__), \
                     utils.reserve_working_directory_maintenance(self.directory), \
-                    mock.patch.object(module, "run_checked_command") as run:
+                    mock.patch.object(utils, "run_checked_command") as run:
                 worker = __import__("threading").Thread(
                     target=lambda: results.append(
                         module.on_run_energy_minimization(

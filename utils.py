@@ -9,6 +9,7 @@ import html
 import inspect
 import io
 import json
+import logging
 import math
 import os
 import re
@@ -23,7 +24,9 @@ import time
 import uuid
 from collections.abc import Callable, Sequence
 from contextlib import contextmanager
+from contextvars import copy_context
 from functools import lru_cache, wraps
+from pathlib import Path
 from typing import Any, Iterator, TypedDict
 
 import MDAnalysis as mda
@@ -1467,10 +1470,9 @@ GMX_MMPBSA_DEFAULT_FABRIC: str = "shm"
 def get_gmx_mmpbsa_environment(executable: str) -> dict[str, str]:
     """The environment gmx_MMPBSA needs to start out of its own installation.
 
-    Two things it cannot do for itself:
-
     * Its bin goes on PATH, because mpirun is a shell script that looks up
       mpiexec.hydra by name and would otherwise not find it.
+    * A dedicated conda installation uses its own Python and GROMACS libraries.
     * I_MPI_FABRICS defaults to shared memory. The Intel MPI this package pulls
       in probes for a fast fabric on startup and aborts in its OFI provider when
       there is none - which is every laptop, container and WSL install. MM-PBSA
@@ -1482,7 +1484,16 @@ def get_gmx_mmpbsa_environment(executable: str) -> dict[str, str]:
     environment = dict(os.environ)
     bin_directory = os.path.dirname(os.path.abspath(executable))
     environment["PATH"] = bin_directory + os.pathsep + environment.get("PATH", "")
+    if ((Path(bin_directory).parent / "conda-meta").is_dir()
+            and (Path(bin_directory) / "gmx").is_file()):
+        # Resolve Python modules and native libraries inside the engine's own
+        # installation. GMXLIB still identifies user-supplied force fields.
+        for key in ("PYTHONPATH", "PYTHONHOME", "LD_LIBRARY_PATH", "GMXDATA", "GMXBIN", "GMXLDLIB"):
+            environment.pop(key, None)
+        environment["PYTHONNOUSERSITE"] = "1"
     environment.setdefault(GMX_MMPBSA_FABRIC_ENVIRONMENT_VARIABLE, GMX_MMPBSA_DEFAULT_FABRIC)
+    # Include the active Python stack in mmpbsa_run.log on a native converter crash.
+    environment.setdefault("PYTHONFAULTHANDLER", "1")
 
     return environment
 
@@ -1501,8 +1512,7 @@ def get_gmx_mmpbsa_unavailable_reason() -> str | None:
 
     return ("MM-PBSA is disabled: gmx_MMPBSA was not found. It pins older "
             "dependencies, so it goes in its own environment beside this one:\n\n"
-            f"    conda create -p {GMX_MMPBSA_ENVIRONMENT_PATH} python=3.9\n"
-            f"    conda install -p {GMX_MMPBSA_ENVIRONMENT_PATH} -c conda-forge gmx_mmpbsa\n\n"
+            f"    conda create -p {GMX_MMPBSA_ENVIRONMENT_PATH} -c conda-forge gmx_mmpbsa=1.6.5\n\n"
             f"That location is found automatically. Otherwise put its bin on PATH or "
             f"point {GMX_MMPBSA_EXECUTABLE_ENVIRONMENT_VARIABLE} at the binary. "
             "See the Readme.")
@@ -2638,14 +2648,22 @@ class _BoundedCommandOutput:
         return payload.decode("utf-8", errors="replace")
 
 
-def _drain_command_stream(stream: io.TextIOBase,
-                          output: _BoundedCommandOutput) -> None:
+def _drain_command_stream(stream: io.TextIOBase, output: _BoundedCommandOutput,
+                          on_line: Callable[[str], None] | None = None) -> None:
     """Continuously drain one child stream without retaining unbounded data."""
     while True:
-        chunk = stream.read(64 * 1024)
+        chunk = stream.readline(64 * 1024) if on_line else stream.read(64 * 1024)
         if not chunk:
             return
         output.append(chunk)
+        if on_line:
+            try:
+                on_line(chunk)
+            except Exception:
+                # A disconnected progress listener must never fill the pipe
+                # and prevent mdrun from finishing.
+                logging.exception("Could not relay command output")
+                on_line = None
 
 
 def _read_bounded_command_output(handle: Any) -> str:
@@ -2666,10 +2684,11 @@ def _read_bounded_command_output(handle: Any) -> str:
     return payload.decode("utf-8", errors="replace")
 
 
-def run_managed_command(cmd: Sequence[str], cwd: str | None = None,
-                        stdin_input: str | None = None,
-                        env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
-    """Run a registered child with bounded output, regardless of its exit code."""
+def run_managed_command(
+        cmd: Sequence[str], cwd: str | None = None, stdin_input: str | None = None,
+        env: dict[str, str] | None = None, *, on_stderr_line: Callable[[str], None] | None = None,
+) -> subprocess.CompletedProcess[str]:
+    """Capture bounded output. A live stderr listener takes over terminal reporting."""
     execution_directory = os.path.realpath(cwd or os.getcwd())
     job_key = get_process_job_key(
         execution_directory, f".checked-command-{uuid.uuid4().hex}")
@@ -2717,13 +2736,20 @@ def run_managed_command(cmd: Sequence[str], cwd: str | None = None,
                       and isinstance(getattr(proc, "stderr", None), io.TextIOBase))
         try:
             if real_pipes:
+                # Gradio identifies the browser event through context variables.
+                # Carry its context into the stderr reader for live progress.
+                def relay_stdout(line: str) -> None:
+                    print(line, end="", flush=True)
+
                 drain_threads = [
                     threading.Thread(
                         target=_drain_command_stream,
-                        args=(proc.stdout, stdout_capture), daemon=True),
+                        args=(proc.stdout, stdout_capture,
+                              relay_stdout if on_stderr_line else None), daemon=True),
                     threading.Thread(
-                        target=_drain_command_stream,
-                        args=(proc.stderr, stderr_capture), daemon=True),
+                        target=copy_context().run,
+                        args=(_drain_command_stream, proc.stderr, stderr_capture,
+                              on_stderr_line), daemon=True),
                 ]
                 for thread in drain_threads:
                     thread.start()
@@ -2749,6 +2775,10 @@ def run_managed_command(cmd: Sequence[str], cwd: str | None = None,
                 if isinstance(communicated_stderr, (str, bytes)):
                     stderr_capture.append(communicated_stderr)
                 stdout, stderr = stdout_capture.text(), stderr_capture.text()
+                if on_stderr_line:
+                    print(stdout, end="", flush=True)
+                    for line in stderr.splitlines(keepends=True):
+                        on_stderr_line(line)
         except BaseException:
             stop_process_gracefully(proc)
             raise
@@ -2765,21 +2795,31 @@ def run_managed_command(cmd: Sequence[str], cwd: str | None = None,
                         pass
         release_process_job(job_key, proc)
 
-    _print_gromacs_warnings_to_terminal(process, cmd)
+    if on_stderr_line is None:
+        _print_gromacs_warnings_to_terminal(process, cmd)
     return process
 
 
-def run_checked_command(cmd: Sequence[str], cwd: str | None = None,
-                        stdin_input: str | None = None,
-                        error_lines: int = 25,
-                        env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
+class GromacsCommandError(RuntimeError):
+    """A command failure with both the UI diagnostic and the original child output."""
+
+    def __init__(self, detail: str, process: subprocess.CompletedProcess[str]):
+        super().__init__(detail)
+        self.process = process
+
+
+def run_checked_command(
+        cmd: Sequence[str], cwd: str | None = None, stdin_input: str | None = None,
+        error_lines: int = 25, env: dict[str, str] | None = None, *,
+        on_stderr_line: Callable[[str], None] | None = None,
+) -> subprocess.CompletedProcess[str]:
     """Run a command to completion, raising an Exception that carries its stderr.
 
     GROMACS writes its diagnostics ("Fatal error", missing atoms, mismatched
     coordinate counts) to stderr. Without capturing it, a failure surfaces in the
     UI as nothing more than 'returned non-zero exit status 1'."""
     process = run_managed_command(
-        cmd, cwd=cwd, stdin_input=stdin_input, env=env)
+        cmd, cwd=cwd, stdin_input=stdin_input, env=env, on_stderr_line=on_stderr_line)
     if process.returncode != 0:
         stderr_output = process.stderr or ""
         output = stderr_output + "\n" + (process.stdout or "")
@@ -2836,8 +2876,9 @@ def run_checked_command(cmd: Sequence[str], cwd: str | None = None,
                             + detail_lines[:error_lines - input_error_budget])
 
         detail = "\n".join(detail_lines) if detail_lines else "no output captured"
-        raise Exception(f"{os.path.basename(cmd[0])} {cmd[1] if len(cmd) > 1 else ''} failed "
-                        f"(exit status {process.returncode}):\n{detail}")
+        raise GromacsCommandError(
+            f"{os.path.basename(cmd[0])} {cmd[1] if len(cmd) > 1 else ''} failed "
+            f"(exit status {process.returncode}):\n{detail}", process)
 
     return process
 
@@ -2947,8 +2988,8 @@ def parse_gmx_groups(gmx_output: str) -> dict[str, str]:
 
     return groups
 
-# "  13 UNK                 :    74 atoms" - the listing gmx make_ndx prints. Note
-# this is a different shape from the "Group 13 ( UNK )" the analysis tools print.
+# "  13 LIG                 :    74 atoms" - the listing gmx make_ndx prints. Note
+# this is a different shape from the "Group 13 ( LIG )" the analysis tools print.
 _GMX_MAKE_NDX_LINE = re.compile(r'^\s*(\d+)\s+(\S.*?)\s*:\s*(\d+)\s+atoms\s*$')
 
 # Groups gmx builds for every system, so none of them identifies a ligand.
@@ -2969,16 +3010,11 @@ def list_gmx_index_groups(structure_file_name: str,
     Uses gmx make_ndx because it works with any tpr, including versions newer
     than the MDAnalysis parser understands.
     """
-    output_file_name = ".probe_make_ndx.ndx"
-    try:
+    with tempfile.TemporaryDirectory(prefix=".probe_groups_", dir=working_directory_path) as scratch:
         completed = run_checked_command(
-            ["gmx", "make_ndx", "-f", structure_file_name, "-o", output_file_name],
+            ["gmx", "make_ndx", "-f", structure_file_name,
+             "-o", os.path.abspath(os.path.join(scratch, "groups.ndx"))],
             cwd=working_directory_path, stdin_input="q\n")
-    finally:
-        try:
-            os.remove(os.path.join(working_directory_path, output_file_name))
-        except OSError:
-            pass
 
     groups: list[tuple[str, int]] = []
     for line in (completed.stderr + completed.stdout).splitlines():
@@ -3492,12 +3528,7 @@ def generate_nnpot_index_file(
 
 def describe_selection_candidates(structure_file_name: str,
                                   working_directory_path: str) -> str:
-    """A sentence naming what a selection could have meant, or "" if unavailable.
-
-    A selection that matches nothing is nearly always a residue name that differs
-    from the one assumed - a job set up before the ligand was normalised to LIG,
-    for instance - so the fix is to say what the structure does contain.
-    """
+    """List nonstandard residue groups when troubleshooting a custom selection."""
     try:
         groups = list_gmx_index_groups(structure_file_name, working_directory_path)
     except Exception:
@@ -3510,9 +3541,7 @@ def describe_selection_candidates(structure_file_name: str,
     if not candidates:
         return ""
 
-    return (f"{structure_file_name} contains {', '.join(candidates)}. "
-            f"If one of those is the ligand, select it by name, for example "
-            f"'resname {candidates[0].split(' ')[0]}'.")
+    return f"{structure_file_name} contains {', '.join(candidates)}."
 
 def probe_gmx_groups(cmd: Sequence[str], cwd: str | None = None) -> dict[str, str]:
     """Run a command far enough to capture the group menu it prints, then discard it.
@@ -3777,6 +3806,78 @@ def get_cpu_only_mdrun_options() -> list[str]:
     the minimisers, and mdrun offloads to a detected GPU by default, so leaving
     the choice on "auto" makes minimisation fail on a GPU machine."""
     return ["-nb", "cpu", "-pme", "cpu", "-bonded", "cpu"]
+
+def get_mdrun_environment(use_gpu: bool, mpi_ranks: int, omp_threads: int,
+                          environment: dict[str, str] | None = None) -> dict[str, str]:
+    """Use the requested thread count and avoid single-rank CPU domain decomposition."""
+    child = (os.environ if environment is None else environment).copy()
+    child["OMP_NUM_THREADS"] = str(omp_threads)
+    if not use_gpu and mpi_ranks == 1:
+        # GROMACS 2026.4 can hang or crash collecting coordinates on this path.
+        child["GMX_DD_SINGLE_RANK"] = "0"
+    return child
+
+
+_EM_STEP = re.compile(r"^Step\s*=?\s*(\d+)\b.*?\bFmax=\s*([^,\s]+)")
+
+
+def run_cpu_energy_minimization(directory: str, input_file: str, mpi_ranks: int,
+                                omp_threads: int, progress: Callable) -> tuple[str, str]:
+    """Run CPU minimization and report the actual convergence outcome."""
+    base_name = os.path.splitext(input_file)[0]
+    job_key = get_process_job_key(directory, base_name)
+    claimed, _ = reserve_process_job(job_key)
+    if not claimed:
+        raise WorkingDirectoryBusyError(
+            "Another process or file operation is already using this output.")
+    try:
+        # 2026.4 can segfault in dd_collect_vec when writing the last EM
+        # coordinates, even with just one MPI rank. Use OpenMP for parallelism.
+        threads = min(128, mpi_ranks * omp_threads)
+        reserve_process_resources(job_key, 1, threads, False)
+        env = get_mdrun_environment(False, 1, threads)
+        command = ["gmx", "mdrun", "-s", input_file, "-deffnm", base_name,
+                   "-ntmpi", "1", "-ntomp", str(threads), "-v", *get_cpu_only_mdrun_options()]
+        thread_label = "thread" if threads == 1 else "threads"
+        progress((0, None), desc=f"Starting CPU minimization with 1 MPI rank and {threads} OpenMP {thread_label}")
+        last_update = None
+        target = ""
+        summary = []
+        color = "green"
+
+        def report(line: str) -> None:
+            nonlocal last_update, target, color
+            message = line.strip()
+            step = _EM_STEP.match(message)
+            if step:
+                now = time.monotonic()
+                if last_update is not None and now - last_update < 1:
+                    return
+                last_update = now
+                progress((int(step[1]), None), desc=f"Step {step[1]} · Fmax {step[2]}{target}")
+            elif message.startswith("Tolerance (Fmax)") and "=" in message:
+                target = " · target " + message.partition("=")[2].strip()
+            elif message.lower().startswith("writing lowest energy coordinates"):
+                progress((0, None), desc="Writing minimized coordinates")
+            elif ("did not converge to Fmax" in message or "converged to machine precision" in message
+                  or "did not reach the requested Fmax" in message):
+                color = "orange"
+                summary.append(message)
+            elif "converged to Fmax" in message:
+                summary.append(message.rstrip(".") + ".")
+            elif message.startswith("Maximum force "):
+                summary.append(message)
+            print(line, file=sys.stderr, end="", flush=True)
+
+        run_checked_command(command, cwd=directory, env=env, on_stderr_line=report)
+        if color == "orange":
+            status = "Energy minimization ended before reaching the force target."
+        else:
+            status = "Energy minimization completed successfully."
+        return color, " ".join([status, *summary])
+    finally:
+        release_process_job(job_key)
+
 
 class ProcessStateDict(dict):
     """Server-side state for one long-running UI action.
@@ -4709,6 +4810,146 @@ C_TERMINUS_CHOICES: list[str] = [DEFAULT_TERMINUS_CHOICE, "COO-", "COOH", "CT1",
 
 PROBE_PDB2GMX_PREFIX: str = ".probe_pdb2gmx"
 
+def _charmm_database_failure(process: subprocess.CompletedProcess[str]) -> bool:
+    opened = re.findall(r"^Opening force field file (.+)$", process.stderr, re.MULTILINE)
+    if not opened:
+        return False
+    if re.search(r"^Double entry\s+in file ", process.stdout, re.MULTILINE):
+        return True
+    last_file = opened[-1].rstrip()
+    if process.returncode in (-signal.SIGSEGV, -signal.SIGABRT):
+        return last_file.endswith((".rtp", ".hdb"))
+    return (last_file.endswith(".rtp")
+            and re.search(r"not found in atomtype\s+database", process.stderr) is not None)
+
+
+_STANDARD_PROTEIN_RESIDUES = frozenset(
+    "ALA ARG ASN ASP CYS GLN GLU GLY HIS ILE LEU LYS MET PHE PRO SER THR TRP TYR VAL".split())
+
+
+def _can_use_charmm_protein_templates(pdb: Path, field: Path) -> bool:
+    """Recognize standard-protein PDBs and the split charmm2gmx distribution."""
+    if pdb.suffix.lower() != ".pdb" or not (field / "cgenff.rtp").is_file():
+        return False
+    aminoacids = field / "aminoacids.rtp"
+    if not aminoacids.is_file():
+        return False
+    with aminoacids.open("rb") as handle:
+        if b"created with charmm2gmx" not in handle.read(512):
+            return False
+    # pdb2gmx reads four columns for residue names and honors HETATM records.
+    with pdb.open(encoding="ascii", errors="replace") as handle:
+        residues = {line[17:21].strip() for line in handle
+                    if line[:6].strip().upper() in {"ATOM", "HETATM"}}
+    return bool(residues) and residues <= _STANDARD_PROTEIN_RESIDUES
+
+
+def _pdb2gmx_retry_environment(stderr: str) -> dict[str, str]:
+    # Keep the primary installation's generic databases (specbond.dat,
+    # residuetypes.dat, etc.) as well as its selected force field.
+    match = re.search(r"^Data prefix:[ \t]*(.+)$", stderr, re.MULTILINE)
+    if match is None:
+        raise ValueError("Unable to identify the original GROMACS data directory.")
+    prefix = match[1].strip()
+    if prefix.endswith(" (source tree)"):
+        top = Path(prefix.removesuffix(" (source tree)")) / "share" / "top"
+    else:
+        top = Path(prefix) / "share" / "gromacs" / "top"
+    if not (top / "residuetypes.dat").is_file():
+        raise ValueError(f"Unable to locate the original GROMACS databases in {top}.")
+    env = os.environ.copy()
+    env["GMXLIB"] = os.pathsep.join(filter(None, (env.get("GMXLIB"), str(top))))
+    return env
+
+
+def generate_protein_topology_files(working_directory: str, input_name: str, gro_name: str,
+                                    top_name: str, force_field: str, water: str,
+                                    n_terminus: str, c_terminus: str,
+                                    publish: Callable[[list[tuple[str, str]]], None]) -> str:
+    """Build and atomically publish one complete set of pdb2gmx outputs."""
+    field = "amberGS" if force_field.lower() == "ambergs" else force_field.lower()
+    job = Path(working_directory).resolve()
+
+    def generate(executable: str, env: dict[str, str] | None = None,
+                 original_field: Path | None = None, protein_templates: bool = False) -> str:
+        with tempfile.TemporaryDirectory(prefix=".pdb2gmx_stage_", dir=job) as directory:
+            stage = Path(directory)
+            shutil.copy2(job / input_name, stage / input_name)
+            for entry in job.iterdir():
+                if entry.suffix.lower() == ".ff" and entry.is_dir():
+                    (stage / entry.name).symlink_to(entry, target_is_directory=True)
+            local_field = stage / f"{field}.ff"
+            if original_field is not None and not local_field.exists():
+                if protein_templates:
+                    local_field.mkdir()
+                    for entry in original_field.iterdir():
+                        if (entry.suffix in {".rtp", ".hdb", ".tdb", ".arn", ".r2b"}
+                                and not entry.name.startswith("aminoacids.")):
+                            continue
+                        (local_field / entry.name).symlink_to(entry, target_is_directory=entry.is_dir())
+                else:
+                    local_field.symlink_to(original_field, target_is_directory=True)
+
+            cmd = [executable, "pdb2gmx", "-f", input_name, "-o", gro_name, "-p", top_name,
+                   "-i", "posre.itp", "-ff", field, "-water", water.lower(), "-ignh"]
+            answers = None
+            status = "Topology generated successfully."
+            if (n_terminus, c_terminus) != (DEFAULT_TERMINUS_CHOICE, DEFAULT_TERMINUS_CHOICE):
+                cmd.append("-ter")
+                answers, termini = resolve_terminus_selections(
+                    cmd, directory, n_terminus, c_terminus, env=env)
+                if answers is None:
+                    cmd.remove("-ter")
+                    status += " This force field offers no terminus selection, so its own default termini were applied."
+                else:
+                    status += " Termini: " + ", ".join(termini) + "."
+
+            print(f"Running command (in {directory}): {' '.join(cmd)}")
+            run_checked_command(cmd, cwd=directory, stdin_input=answers, env=env)
+            files = [stage / gro_name, stage / top_name]
+            files.extend(p for p in stage.iterdir() if p.suffix.lower() == ".itp" and p.is_file())
+            publish([(str(p), str(job / p.name)) for p in dict.fromkeys(files)])
+            return status
+
+    with reserve_working_directory_maintenance(str(job)):
+        try:
+            return generate("gmx")
+        except GromacsCommandError as primary:
+            if not field.startswith("charmm36") or not _charmm_database_failure(primary.process):
+                raise
+            stderr = primary.process.stderr
+            match = re.search(r"^Opening force field file (.+\.ff)/[^/\n]+\.rtp$", stderr, re.MULTILINE)
+            if match is None or Path(match[1]).name != f"{field}.ff":
+                raise
+            # Relative paths in the original stage refer to job-local fields.
+            original_field = (job / match[1]).resolve()
+            if not (original_field / "forcefield.itp").is_file():
+                raise
+            protein_templates = (not (job / f"{field}.ff").exists()
+                                 and _can_use_charmm_protein_templates(job / input_name, original_field))
+            alternate = Path(os.environ.get("GROMACS_PDB2GMX_FALLBACK")
+                             or Path(GMX_MMPBSA_ENVIRONMENT_PATH) / "bin" / "gmx")
+            if (alternate.is_absolute() and _is_executable(str(alternate))
+                    and alternate.resolve() != Path(shutil.which("gmx") or "gmx").resolve()):
+                executable = str(alternate)
+            elif protein_templates:
+                executable = "gmx"
+            else:
+                raise RuntimeError(
+                    f"{primary}\nSet GROMACS_PDB2GMX_FALLBACK to the absolute path of a "
+                    "second gmx executable to retry CHARMM36 topology generation.") from primary
+            detail = f"Used {executable} for pdb2gmx after the CHARMM36 database read failed."
+            if protein_templates:
+                detail += " Loaded protein residue templates from the original CHARMM36 force field."
+            print(f"WARNING: {primary}\nRetrying pdb2gmx with {executable} and {original_field}.")
+            try:
+                env = None if executable == "gmx" else _pdb2gmx_retry_environment(stderr)
+                status = generate(executable, env, original_field, protein_templates)
+            except (GromacsCommandError, ValueError) as retry:
+                raise RuntimeError(f"{primary}\nRetry with {executable} failed: {retry}") from retry
+            return status + " " + detail
+
+
 def _parse_terminus_menus(pdb2gmx_output: str) -> list[TerminusMenu]:
     """Extract each terminus menu, in the order pdb2gmx asked about them."""
     # choose_ter() prints the title with printf(), then one "%2d: name" line per
@@ -4755,7 +4996,8 @@ def _remove_pdb2gmx_probe_files(working_directory_path: str,
 
 def resolve_terminus_selections(pdb2gmx_cmd: Sequence[str], working_directory_path: str,
                                 n_terminus: str | None,
-                                c_terminus: str | None) -> tuple[str | None, list[str]]:
+                                c_terminus: str | None, *,
+                                env: dict[str, str] | None = None) -> tuple[str | None, list[str]]:
     """Probe 'gmx pdb2gmx -ter' to read the terminus menu it prints for each chain,
     then map the requested terminus names onto the stdin answers for the real run.
 
@@ -4778,16 +5020,12 @@ def resolve_terminus_selections(pdb2gmx_cmd: Sequence[str], working_directory_pa
     try:
         # Answer every prompt up front: pdb2gmx's menu goes to a block-buffered
         # stream, so reading it before replying would deadlock.
-        probe = run_managed_command(
-            probe_cmd, cwd=working_directory_path, stdin_input="0\n" * 512)
-        stdout_probe, stderr_probe = probe.stdout, probe.stderr
+        probe = run_checked_command(
+            probe_cmd, cwd=working_directory_path, stdin_input="0\n" * 512, env=env)
     finally:
         _remove_pdb2gmx_probe_files(working_directory_path, probe_prefix)
 
-    if probe.returncode != 0:
-        raise Exception(stderr_probe)
-
-    menus = _parse_terminus_menus(stdout_probe)
+    menus = _parse_terminus_menus(probe.stdout)
     if not menus:
         # Some force fields (the AMBER ports, for instance) apply terminus patches
         # through renamed terminal residues and offer no choice at all. Report that
@@ -4841,7 +5079,7 @@ def uses_long_range_dispersion_correction(force_field: str | None) -> bool:
     return get_force_field_family(force_field) in ("AMBER", "OPLS")
 
 
-def get_cutoff_mdp_section(force_field: str | None) -> str:
+def get_cutoff_mdp_section(force_field: str | None, *, energy_minimization: bool = False) -> str:
     """Return the neighbour-searching and cutoff block suited to the force field."""
     if is_charmm_force_field(force_field):
         # CHARMM is parameterised with a force-switched LJ potential; plain
@@ -4868,11 +5106,11 @@ rcoulomb        = 1.4
 coulombtype     = PME
 DispCorr        = no"""
 
-    dispersion_correction = (
-        "\nDispCorr        = EnerPres"
-        if uses_long_range_dispersion_correction(force_field)
-        else ""
-    )
+    dispersion_correction = ""
+    if energy_minimization:
+        dispersion_correction = "\nDispCorr        = no"
+    elif uses_long_range_dispersion_correction(force_field):
+        dispersion_correction = "\nDispCorr        = EnerPres"
     return f"""; Neighbor searching and cutoffs
 cutoff-scheme   = Verlet
 rlist           = 1.0
@@ -4897,7 +5135,7 @@ integrator  = steep
 nsteps      = 50000
 emtol       = 1000.0
 
-{get_cutoff_mdp_section(force_field)}
+{get_cutoff_mdp_section(force_field, energy_minimization=True)}
 """
 
 
@@ -5762,7 +6000,8 @@ def make_line_figure(frame: pd.DataFrame, x_column: str | None = None,
     figure = Figure(figsize=(8, 6))
     axes = figure.subplots()
     for column in y_columns:
-        axes.plot(frame[x_column], frame[column], label=column)
+        axes.plot(frame[x_column], frame[column], label=column,
+                  marker="o" if len(frame) == 1 else None)
 
     if mean_line and len(y_columns) == 1:
         mean = frame[y_columns[0]].mean()
@@ -7741,7 +7980,7 @@ def get_mdp_electrostatics_warning(
 
 def get_mdp_dispersion_correction_warning(
         mdp_file_path: str, topology_file_path: str) -> str | None:
-    """Warn when an AMBER/OPLS job intentionally disables its LJ tail correction.
+    """Warn when an AMBER/OPLS job disables its LJ tail correction.
 
     ``DispCorr = no`` is a valid GROMACS expert choice, including for energy
     minimisation, so it must not be treated like a malformed or incompatible
@@ -7762,10 +8001,9 @@ def get_mdp_dispersion_correction_warning(
     return (
         f"DispCorr=no disables the long-range Lennard-Jones "
         f"dispersion correction normally used with {get_force_field_family(force_field)}. "
-        "This is allowed by explicit user choice, but reported energies and "
-        "virial will differ and pressure/density can change during dynamics. "
-        "Use a consistent setting when comparing runs and consider restoring "
-        "EnerPres for equilibration or production."
+        "This changes the reported energy and virial and can affect pressure "
+        "and density during dynamics. The WebUI defaults to DispCorr=no for "
+        "energy minimization and EnerPres for AMBER/OPLS equilibration and production."
     )
 
 

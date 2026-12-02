@@ -51,6 +51,14 @@ class CutoffSectionTests(unittest.TestCase):
             with self.subTest(value=value):
                 self.assertFalse(utils.is_charmm_force_field(value))
 
+    def test_minimization_explicitly_disables_dispersion_correction(self):
+        for force_field in ("AMBER99SB-ILDN", "OPLSAA", "CHARMM36", "GROMOS54A7", None):
+            with self.subTest(force_field=force_field):
+                content = utils.get_default_energy_minimization_mdp_file_content(force_field)
+                settings = [line.split("=")[1].strip() for line in content.splitlines()
+                            if line.startswith("DispCorr")]
+                self.assertEqual(settings, ["no"])
+
     def test_every_generator_carries_electrostatics(self):
         """No stage may silently fall back to grompp's plain cut-off default."""
         generators = (utils.get_default_ion_addition_mdp_file_content,

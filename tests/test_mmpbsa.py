@@ -11,6 +11,7 @@ import subprocess
 import textwrap
 import unittest
 import unittest.mock
+from pathlib import Path
 
 import pandas as pd
 
@@ -963,6 +964,21 @@ class MmpbsaMpiEnvironmentTests(WorkingDirectoryTestCase):
         """mpirun is a script that looks up mpiexec.hydra by name."""
         environment = utils.get_gmx_mmpbsa_environment("/opt/gmxMMPBSA/bin/gmx_MMPBSA")
         self.assertTrue(environment["PATH"].startswith("/opt/gmxMMPBSA/bin" + os.pathsep))
+
+    def test_bundled_conda_engine_uses_its_own_runtime(self):
+        prefix = Path(self.working_directory_path)
+        (prefix / "conda-meta").mkdir()
+        (prefix / "bin").mkdir()
+        (prefix / "bin" / "gmx").touch()
+        with unittest.mock.patch.dict(os.environ, {"LD_LIBRARY_PATH": "/host/gmx/lib",
+                                                   "PYTHONPATH": "/host/python",
+                                                   "GMXLIB": "/custom/forcefields"}):
+            env = utils.get_gmx_mmpbsa_environment(str(prefix / "bin" / "gmx_MMPBSA"))
+            self.assertNotIn("LD_LIBRARY_PATH", env)
+            self.assertNotIn("PYTHONPATH", env)
+            self.assertEqual(env["PYTHONNOUSERSITE"], "1")
+            self.assertEqual(env["GMXLIB"], "/custom/forcefields")
+            self.assertEqual(os.environ["LD_LIBRARY_PATH"], "/host/gmx/lib")
 
     def test_mpirun_is_taken_from_the_same_installation(self):
         """A different mpirun on PATH would launch a different MPI than the one

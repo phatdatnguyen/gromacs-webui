@@ -91,15 +91,12 @@ class RunInputTests(WorkingDirectoryTestCase):
         self.assertIn("successfully", self.plain_text(status))
         self.assertIn("em.tpr", files)
 
-    def test_amber_dispcorr_no_builds_a_real_run_input_with_a_warning(self):
+    def test_default_amber_minimisation_builds_a_real_run_input_with_a_warning(self):
         workflow.on_generate_energy_minimization_mdp_file(
             self.working_directory_path, "em-no-tail.mdp", "AMBER99SB-ILDN")
         mdp_path = self.path("em-no-tail.mdp")
         with open(mdp_path) as handle:
-            content = handle.read()
-        with open(mdp_path, "w") as handle:
-            handle.write(content.replace(
-                "DispCorr        = EnerPres", "DispCorr        = no"))
+            self.assertIn("DispCorr        = no", handle.read())
 
         files, status = workflow.on_generate_energy_minimization_tpr_file(
             self.working_directory_path, "boxed.gro", "topology.top",
@@ -703,37 +700,15 @@ class PcaAndLandscapeTests(WorkingDirectoryTestCase):
 class CharmmForceFieldTests(WorkingDirectoryTestCase):
     """CHARMM36 is only present on machines where it has been installed."""
 
-    def skip_if_charmm_is_flaking(self, status):
-        """Skip when charmm36 failed to load its own database rather than when the
-        behaviour under test broke.
-
-        Measured at roughly a third of runs on GROMACS 2026.3, naming a different
-        random residue each time (C321C/C6MNG, GR61/2300HG, AL2/POPI15 ...), so it
-        is inside GROMACS, not here. setUp has always guarded its own pdb2gmx call;
-        the tests below each run pdb2gmx again and were left unguarded, which is why
-        the suite failed intermittently on whichever of them drew the short straw.
-        """
-        text = self.plain_text(status)
-        if "Could not find force field" in text:
-            self.skipTest("charmm36 is not installed in this GROMACS tree")
-        # Two symptoms of the same instability: sometimes pdb2gmx reports a
-        # missing atom type, sometimes it crashes natively (SIGABRT/SIGSEGV,
-        # "free(): invalid pointer", exit status -6/-11). Both are inside GROMACS.
-        for symptom in ("atomtype database", "free(): invalid pointer",
-                        "exit status -6", "exit status -11", "double free"):
-            if symptom in text:
-                self.skipTest(f"charmm36 failed to load ({symptom})")
-        if "file ffbonded.itp" in text and "Unknown " in text:
-            self.skipTest("charmm36 produced an inconsistent ffbonded database")
-        return text
-
     def setUp(self):
         super().setUp()
         write_structure_pdb(self.path("protein.pdb"), n_residues=6)
         _, status = workflow.on_generate_protein_topology(
             self.working_directory_path, "protein.pdb", "protein.gro", "topology.top",
             "CHARMM36", "TIP3P", utils.DEFAULT_TERMINUS_CHOICE, utils.DEFAULT_TERMINUS_CHOICE)
-        text = self.skip_if_charmm_is_flaking(status)
+        text = self.plain_text(status)
+        if "Could not find force field" in text:
+            self.skipTest("charmm36 is not installed in this GROMACS tree")
         self.assertIn("successfully", text, text)
 
     def test_explicit_charged_termini_match_the_default(self):
@@ -743,25 +718,29 @@ class CharmmForceFieldTests(WorkingDirectoryTestCase):
         entries, so the charged N-terminus is offered as GLY-NH3+ rather than NH3+
         - which is exactly why the label is matched per prompt.
         """
-        with open(self.path("topology.top")) as handle:
-            default_topology = [line for line in handle if not line.startswith(";")]
+        def topology_records(name):
+            # The recovery run exposes the same force field in its staging
+            # directory, so GROMACS can spell the include with a leading "./".
+            with open(self.path(name)) as handle:
+                return [line.replace('#include "./', '#include "')
+                        for line in handle if not line.startswith(";")]
+
+        default_topology = topology_records("topology.top")
 
         _, status = workflow.on_generate_protein_topology(
             self.working_directory_path, "protein.pdb", "explicit.gro", "explicit.top",
             "CHARMM36", "TIP3P", "GLY-NH3+", "COO-")
-        text = self.skip_if_charmm_is_flaking(status)
+        text = self.plain_text(status)
         self.assertIn("Termini:", text)
         self.assertIn("GLY-NH3+", text)
 
-        with open(self.path("explicit.top")) as handle:
-            explicit_topology = [line for line in handle if not line.startswith(";")]
-        self.assertEqual(default_topology, explicit_topology)
+        self.assertEqual(default_topology, topology_records("explicit.top"))
 
     def test_unavailable_terminus_reports_the_options_that_exist(self):
         _, status = workflow.on_generate_protein_topology(
             self.working_directory_path, "protein.pdb", "bad.gro", "bad.top",
             "CHARMM36", "TIP3P", "NOT-A-TERMINUS", utils.DEFAULT_TERMINUS_CHOICE)
-        text = self.skip_if_charmm_is_flaking(status)
+        text = self.plain_text(status)
         self.assertIn("Error generating topology", text)
         self.assertIn("NOT-A-TERMINUS", text)
         self.assertIn("Available types", text)
@@ -773,8 +752,8 @@ class CharmmForceFieldTests(WorkingDirectoryTestCase):
                                                         "nvt.mdp", "CHARMM36")
         files, status = workflow.on_generate_nvt_equilibration_tpr_file(
             self.working_directory_path, "boxed.gro", "topology.top", "nvt.mdp", "nvt.tpr", 5)
-        text = self.skip_if_charmm_is_flaking(status)
-        self.assertIn("successfully", text)
+        text = self.plain_text(status)
+        self.assertIn("successfully", text, text)
         self.assertIn("nvt.tpr", files)
 
 

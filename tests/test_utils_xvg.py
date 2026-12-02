@@ -203,6 +203,10 @@ class LineFigureTests(unittest.TestCase):
         self.assertEqual(axes.get_ylabel(), "nm")
         self.assertEqual(axes.get_title(), "Gyration")
 
+    def test_single_frame_is_visible_as_a_point(self):
+        figure = utils.make_line_figure(self.frame().iloc[:1])
+        self.assertTrue(all(line.get_marker() == "o" for line in figure.axes[0].lines))
+
     def test_mean_line_is_drawn_for_a_single_series(self):
         figure = utils.make_line_figure(self.frame(), y_columns=["Rg"], mean_line=True)
         axes = figure.axes[0]
