@@ -479,7 +479,8 @@ def on_file_list_change(working_directory_path: str, protein_structure_file_name
                         npt_equilibration_parameter_file_name: str, npt_equilibration_run_input_file_name: str,
                         prod_md_parameter_file_name: str, prod_md_run_input_file_name: str,
                         make_mol_whole_output_traj_file_name: str, center_protein_output_traj_file_name: str,
-                        fit_backbone_output_traj_file_name: str) -> tuple[Any, ...]:
+                        fit_backbone_output_traj_file_name: str,
+                        selected_analysis_inputs: dict | None = None) -> tuple[Any, ...]:
     """Refresh the file table and re-point every file dropdown.
 
     Each argument is the current value of the matching output-name textbox, so a
@@ -715,6 +716,15 @@ def on_file_list_change(working_directory_path: str, protein_structure_file_name
              if name in trajectory_files),
             trajectory_files[0] if trajectory_files else None)
 
+    analysis_tpr = fix_traj_run_input_file_name_value
+    if isinstance(selected_analysis_inputs, dict) and selected_analysis_inputs.get("directory") == working_directory_path:
+        if selected_analysis_inputs.get("structure") in structure_files:
+            analysis_structure_file_name_value = selected_analysis_inputs["structure"]
+        if selected_analysis_inputs.get("trajectory") in trajectory_files:
+            analysis_input_traj_file_name_value = selected_analysis_inputs["trajectory"]
+        if selected_analysis_inputs.get("tpr") in run_input_files:
+            analysis_tpr = selected_analysis_inputs["tpr"]
+
     return file_df, \
         gr.update(choices=structure_files, value=topology_input_file_name_value), \
         gr.update(choices=structure_files, value=box_input_file_name_value), \
@@ -749,7 +759,7 @@ def on_file_list_change(working_directory_path: str, protein_structure_file_name
         gr.update(choices=trajectory_files, value=analysis_input_traj_file_name_value), \
         gr.update(choices=structure_files, value=analysis_structure_file_name_value), \
         gr.update(choices=viewer_trajectory_files, value=analysis_input_traj_file_name_value), \
-        gr.update(choices=run_input_files, value=fix_traj_run_input_file_name_value)
+        gr.update(choices=run_input_files, value=analysis_tpr)
 
 def on_select_file(evt: gr.SelectData) -> tuple[Any, ...]:
     """Route the clicked file row to the structure or text viewer state."""
@@ -2355,7 +2365,7 @@ def on_run_pca(working_directory_path: str, run_input_file_name: str, input_traj
                pca_selection: str, first_eigenvector: int, second_eigenvector: int,
                pca_index_file_name: str, pca_eigenvector_file_name: str,
                pca_eigenvalue_file_name: str,
-               pca_projection_file_name: str) -> Any:
+               pca_projection_file_name: str, seed: int | None = None) -> Any:
     """Principal component analysis of the trajectory, via gmx covar and anaeig.
 
     A generator: three commands run back to back and covar is the slow one, so
@@ -2390,6 +2400,7 @@ def on_run_pca(working_directory_path: str, run_input_file_name: str, input_traj
         yield files, None, None, None, None, format_running_status(select_cmd, "Step 1 of 3")
         run_checked_command(select_cmd, cwd=working_directory_path, stdin_input="")
 
+        seed = analysis_replica_seed(input_traj_file_name, run_input_file_name, seed)
         covar_cmd = [
             "gmx", "covar",
             "-s", run_input_file_name,
@@ -2397,8 +2408,8 @@ def on_run_pca(working_directory_path: str, run_input_file_name: str, input_traj
             "-n", pca_index_file_name,
             "-o", pca_eigenvalue_file_name,
             "-v", pca_eigenvector_file_name,
-            "-av", "pca_average.pdb",
-            "-l", "pca_covar.log",
+            "-av", seeded_file_name("pca_average.pdb", seed),
+            "-l", seeded_file_name("pca_covar.log", seed),
             "-xvg", "xmgrace"
         ]
         print(f"Running command (in {working_directory_path}): {' '.join(covar_cmd)}")
@@ -2523,6 +2534,9 @@ def protein_md_simulation_tab_content() -> None:
             with gr.Column(scale=1):
                 working_directory_dropdown = gr.Dropdown(label="Working Directory", choices=get_working_directories(), value="md", allow_custom_value=True)
                 working_directory_path_state = gr.State()
+                analysis_seed = gr.State(0)
+                analysis_files = AnalysisFileNames()
+                selected_analysis_inputs_state = gr.State()
                 open_working_directory_button = gr.Button(value="Create/Open Working Directory")
                 working_directory_file_list_state = gr.State()
                 working_directory_file_dataframe = gr.Dataframe(label="Files in Working Directory", headers=["File", "Type", "Modified"], max_height=360, interactive=False)
@@ -2827,7 +2841,7 @@ def protein_md_simulation_tab_content() -> None:
                                 protein_rmsd_df_state = gr.State()
                                 protein_rmsd_plot = gr.Plot()
                                 with gr.Row():
-                                    protein_rmsd_file_name_texbox = gr.Textbox(label="Protein RMSD File Name", value="Protein_RMSD.csv")
+                                    protein_rmsd_file_name_texbox = analysis_files.textbox("Protein RMSD File Name", "Protein_RMSD.csv")
                                     protein_rmsd_export_button = gr.Button("Export protein RMSD (.csv)")
                             with gr.Accordion(label="Cα RMSF", open=False):
                                 with gr.Row():
@@ -2835,7 +2849,7 @@ def protein_md_simulation_tab_content() -> None:
                                 ca_rmsf_df_state = gr.State()
                                 ca_rmsf_plot = gr.Plot()
                                 with gr.Row():
-                                    ca_rmsf_file_name_texbox = gr.Textbox(label="Cα RMSF File Name", value="C_alpha_RMSF.csv")
+                                    ca_rmsf_file_name_texbox = analysis_files.textbox("Cα RMSF File Name", "C_alpha_RMSF.csv")
                                     ca_rmsf_export_button = gr.Button("Export Cα RMSF (.csv)")
                             with gr.Accordion(label="Solvent Accessible Surface Area", open=False):
                                 with gr.Row():
@@ -2843,32 +2857,32 @@ def protein_md_simulation_tab_content() -> None:
                                     sasa_output_selection_textbox = gr.Textbox(label="Output Selection (optional)", value="")
                                     sasa_probe_radius_slider = gr.Slider(label="Probe Radius (nm)", minimum=0.05, maximum=0.30, value=0.14, step=0.01)
                                 with gr.Row():
-                                    sasa_output_file_name_textbox = gr.Textbox(label="Area File Name", value="sasa.xvg")
-                                    sasa_residue_output_file_name_textbox = gr.Textbox(label="Per-residue File Name", value="sasa_residue.xvg")
+                                    sasa_output_file_name_textbox = analysis_files.textbox("Area File Name", "sasa.xvg")
+                                    sasa_residue_output_file_name_textbox = analysis_files.textbox("Per-residue File Name", "sasa_residue.xvg")
                                     sasa_analyze_button = gr.Button("Run", variant="primary")
                                 with gr.Row():
                                     with gr.Column():
                                         sasa_df_state = gr.State()
                                         sasa_plot = gr.Plot()
                                         with gr.Row():
-                                            sasa_file_name_texbox = gr.Textbox(label="SASA File Name", value="SASA.csv")
+                                            sasa_file_name_texbox = analysis_files.textbox("SASA File Name", "SASA.csv")
                                             sasa_export_button = gr.Button("Export SASA (.csv)")
                                     with gr.Column():
                                         sasa_residue_df_state = gr.State()
                                         sasa_residue_plot = gr.Plot()
                                         with gr.Row():
-                                            sasa_residue_file_name_texbox = gr.Textbox(label="Per-residue File Name", value="SASA_per_residue.csv")
+                                            sasa_residue_file_name_texbox = analysis_files.textbox("Per-residue File Name", "SASA_per_residue.csv")
                                             sasa_residue_export_button = gr.Button("Export per-residue (.csv)")
                             with gr.Accordion(label="Radius of Gyration", open=False):
                                 with gr.Row():
                                     gyrate_selection_textbox = gr.Textbox(label="Selection", value="group Protein", info="A bare word is read as an index group whose name can span several words, so combine with the explicit form: group Protein or resname LIG")
                                     gyrate_mode_dropdown = gr.Dropdown(label="Weighting", choices=["mass", "charge", "geometry"], value="mass")
-                                    gyrate_output_file_name_textbox = gr.Textbox(label="Output File Name", value="gyrate.xvg")
+                                    gyrate_output_file_name_textbox = analysis_files.textbox("Output File Name", "gyrate.xvg")
                                     gyrate_analyze_button = gr.Button("Run", variant="primary")
                                 gyrate_df_state = gr.State()
                                 gyrate_plot = gr.Plot()
                                 with gr.Row():
-                                    gyrate_file_name_texbox = gr.Textbox(label="Gyration File Name", value="Radius_of_gyration.csv")
+                                    gyrate_file_name_texbox = analysis_files.textbox("Gyration File Name", "Radius_of_gyration.csv")
                                     gyrate_export_button = gr.Button("Export gyration (.csv)")
                             with gr.Accordion(label="Principal Component Analysis", open=False):
                                 with gr.Row():
@@ -2877,36 +2891,46 @@ def protein_md_simulation_tab_content() -> None:
                                     pca_second_eigenvector_slider = gr.Slider(label="Second Eigenvector", minimum=2, maximum=20, value=2, step=1)
                                     pca_analyze_button = gr.Button("Run", variant="primary")
                                 with gr.Row():
-                                    pca_index_file_name_textbox = gr.Textbox(label="Index File Name", value="pca_index.ndx")
-                                    pca_eigenvector_file_name_textbox = gr.Textbox(label="Eigenvector File Name", value="pca_eigenvec.trr")
-                                    pca_eigenvalue_file_name_textbox = gr.Textbox(label="Eigenvalue File Name", value="pca_eigenval.xvg")
-                                    pca_projection_file_name_textbox = gr.Textbox(label="Projection File Name", value="pca_2dproj.xvg")
+                                    pca_index_file_name_textbox = analysis_files.textbox("Index File Name", "pca_index.ndx")
+                                    pca_eigenvector_file_name_textbox = analysis_files.textbox("Eigenvector File Name", "pca_eigenvec.trr")
+                                    pca_eigenvalue_file_name_textbox = analysis_files.textbox("Eigenvalue File Name", "pca_eigenval.xvg")
+                                    pca_projection_file_name_textbox = analysis_files.textbox("Projection File Name", "pca_2dproj.xvg")
                                 with gr.Row():
                                     with gr.Column():
                                         pca_eigenvalue_df_state = gr.State()
                                         pca_eigenvalue_plot = gr.Plot()
                                         with gr.Row():
-                                            pca_eigenvalue_file_name_texbox = gr.Textbox(label="Eigenvalue File Name", value="PCA_eigenvalues.csv")
+                                            pca_eigenvalue_file_name_texbox = analysis_files.textbox("Eigenvalue File Name", "PCA_eigenvalues.csv")
                                             pca_eigenvalue_export_button = gr.Button("Export eigenvalues (.csv)")
                                     with gr.Column():
                                         pca_projection_df_state = gr.State()
                                         pca_projection_plot = gr.Plot()
                                         with gr.Row():
-                                            pca_projection_file_name_texbox = gr.Textbox(label="Projection File Name", value="PCA_projection.csv")
+                                            pca_projection_file_name_texbox = analysis_files.textbox("Projection File Name", "PCA_projection.csv")
                                             pca_projection_export_button = gr.Button("Export projection (.csv)")
                             with gr.Accordion(label="Gibbs Free Energy Landscape", open=False):
                                 with gr.Row():
-                                    fel_projection_file_name_textbox = gr.Textbox(label="Projection File Name", value="pca_2dproj.xvg")
+                                    fel_projection_file_name_textbox = analysis_files.textbox("Projection File Name", "pca_2dproj.xvg")
                                     fel_temperature_slider = gr.Slider(label="Temperature (K)", minimum=100, maximum=500, value=300, step=1)
                                     fel_bin_count_slider = gr.Slider(label="Bins", minimum=20, maximum=200, value=100, step=10)
                                     fel_analyze_button = gr.Button("Run", variant="primary")
                                 fel_df_state = gr.State()
                                 fel_plot = gr.Plot()
                                 with gr.Row():
-                                    fel_file_name_texbox = gr.Textbox(label="Landscape File Name", value="Free_energy_landscape.csv")
+                                    fel_file_name_texbox = analysis_files.textbox("Landscape File Name", "Free_energy_landscape.csv")
                                     fel_export_button = gr.Button("Export landscape (.csv)")
 
     # Working directory interactions
+    analysis_results = [
+        protein_rmsd_df_state, protein_rmsd_plot,
+        ca_rmsf_df_state, ca_rmsf_plot,
+        sasa_df_state, sasa_plot,
+        sasa_residue_df_state, sasa_residue_plot,
+        gyrate_df_state, gyrate_plot,
+        pca_eigenvalue_df_state, pca_eigenvalue_plot,
+        pca_projection_df_state, pca_projection_plot,
+        fel_df_state, fel_plot,
+    ]
     working_directory_open_outputs = [
         working_directory_dropdown, working_directory_path_state,
         working_directory_file_list_state, clean_working_directory_button,
@@ -2917,14 +2941,7 @@ def protein_md_simulation_tab_content() -> None:
         trajectory_viewer_status_markdown, trajectory_viewer_html,
         view_text_file_button, text_file_viewer_textarea, save_text_file_button,
         status_markdown,
-        protein_rmsd_df_state, protein_rmsd_plot,
-        ca_rmsf_df_state, ca_rmsf_plot,
-        sasa_df_state, sasa_plot,
-        sasa_residue_df_state, sasa_residue_plot,
-        gyrate_df_state, gyrate_plot,
-        pca_eigenvalue_df_state, pca_eigenvalue_plot,
-        pca_projection_df_state, pca_projection_plot,
-        fel_df_state, fel_plot,
+        *analysis_results,
         run_nvt_equilibration_button, run_npt_equilibration_button,
         run_prod_md_button, continue_prod_md_button,
     ]
@@ -2934,6 +2951,15 @@ def protein_md_simulation_tab_content() -> None:
     open_working_directory_button.click(on_open_working_directory_and_reset_ui,
                                         working_directory_dropdown,
                                         working_directory_open_outputs)
+    replica_inputs = [analysis_input_traj_file_name_dropdown, analysis_run_input_file_name_dropdown,
+                      nvt_random_seed_slider]
+    gr.on(triggers=[field.change for field in replica_inputs], fn=analysis_replica_seed,
+          inputs=replica_inputs, outputs=analysis_seed)
+    analysis_files.bind(analysis_seed, analysis_results)
+    analysis_inputs = [analysis_structure_file_name_dropdown, analysis_input_traj_file_name_dropdown,
+                       analysis_run_input_file_name_dropdown]
+    gr.on(triggers=[field.input for field in analysis_inputs], fn=on_select_analysis_inputs,
+          inputs=[working_directory_path_state, *analysis_inputs], outputs=selected_analysis_inputs_state)
     file_list_inputs = [
         working_directory_path_state,
         protein_structure_file_name_textbox, topology_output_file_name_textbox, box_output_file_name_textbox, topology_output_topology_file_name_textbox,
@@ -2943,7 +2969,8 @@ def protein_md_simulation_tab_content() -> None:
         nvt_equilibration_parameter_file_name_textbox, nvt_equilibration_run_input_file_name_textbox,
         npt_equilibration_parameter_file_name_textbox, npt_equilibration_run_input_file_name_textbox,
         prod_md_parameter_file_name_textbox, prod_md_run_input_file_name_textbox,
-        make_mol_whole_output_traj_file_name_textbox, center_protein_output_traj_file_name_textbox, fit_backbone_output_traj_file_name_textbox
+        make_mol_whole_output_traj_file_name_textbox, center_protein_output_traj_file_name_textbox, fit_backbone_output_traj_file_name_textbox,
+        selected_analysis_inputs_state
     ]
     file_list_outputs = [
         working_directory_file_dataframe, topology_input_file_name_dropdown, box_input_file_name_dropdown,
@@ -3059,7 +3086,7 @@ def protein_md_simulation_tab_content() -> None:
     protein_rmsd_analyze_button.click(on_analyze_rmsd, [working_directory_path_state, analysis_structure_file_name_dropdown, analysis_input_traj_file_name_dropdown, analysis_run_input_file_name_dropdown], [protein_rmsd_df_state, protein_rmsd_plot, status_markdown])
     ca_rmsf_analyze_button.click(on_analyze_rmsf, [working_directory_path_state, analysis_structure_file_name_dropdown, analysis_input_traj_file_name_dropdown, analysis_run_input_file_name_dropdown], [ca_rmsf_df_state, ca_rmsf_plot, status_markdown])
     sasa_analyze_button.click(on_analyze_sasa, [working_directory_path_state, analysis_run_input_file_name_dropdown, analysis_input_traj_file_name_dropdown, sasa_surface_selection_textbox, sasa_output_selection_textbox, sasa_probe_radius_slider, sasa_output_file_name_textbox, sasa_residue_output_file_name_textbox], [working_directory_file_list_state, sasa_df_state, sasa_plot, sasa_residue_df_state, sasa_residue_plot, status_markdown])
-    pca_analyze_button.click(on_run_pca, [working_directory_path_state, analysis_run_input_file_name_dropdown, analysis_input_traj_file_name_dropdown, pca_selection_textbox, pca_first_eigenvector_slider, pca_second_eigenvector_slider, pca_index_file_name_textbox, pca_eigenvector_file_name_textbox, pca_eigenvalue_file_name_textbox, pca_projection_file_name_textbox], [working_directory_file_list_state, pca_eigenvalue_df_state, pca_eigenvalue_plot, pca_projection_df_state, pca_projection_plot, status_markdown])
+    pca_analyze_button.click(on_run_pca, [working_directory_path_state, analysis_run_input_file_name_dropdown, analysis_input_traj_file_name_dropdown, pca_selection_textbox, pca_first_eigenvector_slider, pca_second_eigenvector_slider, pca_index_file_name_textbox, pca_eigenvector_file_name_textbox, pca_eigenvalue_file_name_textbox, pca_projection_file_name_textbox, nvt_random_seed_slider], [working_directory_file_list_state, pca_eigenvalue_df_state, pca_eigenvalue_plot, pca_projection_df_state, pca_projection_plot, status_markdown])
     fel_analyze_button.click(on_analyze_free_energy_landscape, [working_directory_path_state, fel_projection_file_name_textbox, fel_temperature_slider, fel_bin_count_slider], [fel_df_state, fel_plot, status_markdown])
     gyrate_analyze_button.click(on_analyze_gyrate, [working_directory_path_state, analysis_run_input_file_name_dropdown, analysis_input_traj_file_name_dropdown, gyrate_selection_textbox, gyrate_mode_dropdown, gyrate_output_file_name_textbox], [working_directory_file_list_state, gyrate_df_state, gyrate_plot, status_markdown])
     protein_rmsd_export_button.click(on_export_df, [working_directory_path_state, protein_rmsd_df_state, protein_rmsd_file_name_texbox], [working_directory_file_list_state, status_markdown])

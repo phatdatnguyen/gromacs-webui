@@ -14,6 +14,53 @@ from .testing_support import WorkingDirectoryTestCase
 
 
 class WorkingDirectoryUIResetTests(WorkingDirectoryTestCase):
+    def test_analysis_filename_defaults_follow_the_selected_replica_in_both_tabs(self):
+        import webui
+
+        callbacks = list(webui.blocks.fns.values())
+        seed_callbacks = [callback for callback in callbacks if callback.fn is utils.analysis_replica_seed]
+        self.assertEqual(len(seed_callbacks), 2)
+        for callback in seed_callbacks:
+            self.assertEqual([field.label for field in callback.inputs],
+                             ["Input Trajectory File Name", "Run Input File Name (.tpr)", "Initial Velocity Random Seed (gen-seed)"])
+            self.assertEqual(callback.fn("md_42_center.xtc", "md_0.tpr", 0), 42)
+            self.assertEqual(callback.fn("md_-1_fit.trr", "md_0.tpr", 0), -1)
+            self.assertEqual(callback.fn("custom.xtc", "md_42.tpr", 0), 42)
+            self.assertEqual(callback.fn("custom.xtc", "custom.tpr", 7), 7)
+            self.assertEqual(callback.fn("nvt_9.trr", "custom.tpr", 0), 9)
+            updater, = [item for item in callbacks if item.inputs == callback.outputs
+                        and any(getattr(field, "value", None) == "sasa_0.xvg" for field in item.outputs)]
+            updates = updater.fn(42)
+            names = [value for value in updates if value is not None]
+            for field, name in zip(updater.outputs[:len(names)], names, strict=True):
+                self.assertEqual(field.value, name.replace("_42.", "_0."))
+            self.assertIn("SASA_42.csv", names)
+            self.assertEqual(names.count("pca_2dproj_42.xvg"), 2)  # PCA output and FEL input
+            if "Protein_RMSD_42.csv" not in names:
+                self.assertIn("RMSD_42.csv", names)
+                self.assertIn("Minimum_distance_42.csv", names)
+                self.assertIn("mmpbsa_42.in", names)
+
+        report, = [item for item in callbacks if getattr(item.fn, "__name__", "") == "report_selection"]
+        reset, = [item for item in callbacks if item.inputs == report.outputs]
+        self.assertEqual(reset.fn(report.fn("FINAL_RESULTS_MMPBSA_7.dat", 42))[:2],
+                         ["MMPBSA_binding_energy_7.csv", "MMPBSA_residue_contribution_7.csv"])
+
+    def test_protein_analysis_retains_the_manually_selected_replica_after_an_export(self):
+        for stem in ("md_0", "md_1"):
+            for extension in (".gro", ".tpr", "_fit.xtc"):
+                with open(self.path(stem + extension), "w"):
+                    pass
+        callback = protein_workflow.on_file_list_change
+        fields = dict.fromkeys(inspect.signature(callback).parameters)
+        fields.update(working_directory_path=self.working_directory_path,
+                      prod_md_run_input_file_name="md_0.tpr", fit_backbone_output_traj_file_name="md_0_fit.xtc",
+                      selected_analysis_inputs=protein_workflow.on_select_analysis_inputs(
+                          self.working_directory_path, "md_1.gro", "md_1_fit.xtc", "md_1.tpr"))
+        updates = callback(**fields)
+        self.assertEqual([updates[i]["value"] for i in (30, 31, 34)],
+                         ["md_1.gro", "md_1_fit.xtc", "md_1.tpr"])
+
     def test_changing_seed_refreshes_both_workflows_without_selecting_another_replica(self):
         import gradio as gr
         import webui

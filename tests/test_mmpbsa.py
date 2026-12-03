@@ -791,9 +791,9 @@ class MmpbsaAvailabilityTests(WorkingDirectoryTestCase):
 class MmpbsaCommandTests(WorkingDirectoryTestCase):
     """What actually reaches Popen, without running the real thing."""
 
-    def launch(self, processes=1, receptor="protein", ligand="resname LIG"):
+    def launch(self, processes=1, receptor="protein", ligand="resname LIG", trajectory="md.xtc", seed=None):
         state = utils.ProcessStateDict()
-        for name in ("md.tpr", "md.xtc", "topol.top", "mmpbsa.in", "mmpbsa_index.ndx"):
+        for name in ("md.tpr", trajectory, "topol.top", "mmpbsa.in", "mmpbsa_index.ndx"):
             with open(self.path(name), "w") as handle:
                 handle.write("x")
 
@@ -804,9 +804,20 @@ class MmpbsaCommandTests(WorkingDirectoryTestCase):
                 unittest.mock.patch.object(complex_workflow, "threading"):
             fake_subprocess.DEVNULL = subprocess.DEVNULL
             result = complex_workflow.on_run_mmpbsa(
-                self.working_directory_path, "md.tpr", "md.xtc", "topol.top", "mmpbsa.in",
-                "mmpbsa_index.ndx", receptor, ligand, processes, state)
+                self.working_directory_path, "md.tpr", trajectory, "topol.top", "mmpbsa.in",
+                "mmpbsa_index.ndx", receptor, ligand, processes, state, seed)
         return fake_subprocess.Popen.call_args, result
+
+    def test_seeded_run_isolates_fixed_engine_files_and_names_every_public_report(self):
+        call, result = self.launch(trajectory="md_12_center.xtc", seed=0)
+        cmd, cwd = call.args[0], call.kwargs["cwd"]
+        self.assertEqual(cwd, os.path.abspath(self.path("mmpbsa_12")))
+        for flag, name in (("-o", "FINAL_RESULTS_MMPBSA_12.dat"), ("-eo", "FINAL_RESULTS_MMPBSA_12.csv"),
+                           ("-do", "FINAL_DECOMP_MMPBSA_12.dat"), ("-deo", "FINAL_DECOMP_MMPBSA_12.csv"),
+                           ("-cp", "topol.top"), ("-ct", "md_12_center.xtc")):
+            self.assertEqual(os.path.abspath(os.path.join(cwd, cmd[cmd.index(flag) + 1])), os.path.abspath(self.path(name)))
+        self.assertIn("mmpbsa_run_12.log", result[0])
+        self.assertIn("mmpbsa_run_12.log", result[1])
 
     def test_the_command_names_every_input_and_both_groups(self):
         call, _ = self.launch()
@@ -1043,6 +1054,31 @@ class MmpbsaMpiEnvironmentTests(WorkingDirectoryTestCase):
 
 
 class MmpbsaResultsLoadingTests(WorkingDirectoryTestCase):
+    def test_report_choice_and_all_companion_panels_stay_with_the_selected_seed(self):
+        self.write("FINAL_RESULTS_MMPBSA_0.dat", RESULTS_DAT)
+        self.write("FINAL_RESULTS_MMPBSA_0.csv", PER_FRAME_CSV)
+        self.write("FINAL_DECOMP_MMPBSA_0.csv", DECOMP_CSV)
+        self.write("FINAL_RESULTS_MMPBSA_7.dat", BOTH_METHODS_DAT)
+        self.write("FINAL_RESULTS_MMPBSA_7.csv", BOTH_METHODS_PER_FRAME_CSV)
+        self.write("unrelated.dat", RESULTS_DAT)
+        names = os.listdir(self.working_directory_path)
+        refresh = complex_workflow.on_refresh_mmpbsa_reports
+        choices = refresh(self.working_directory_path, names, 0, None)
+        self.assertCountEqual(choices["choices"], ["FINAL_RESULTS_MMPBSA_0.dat", "FINAL_RESULTS_MMPBSA_7.dat"])
+        self.assertEqual(choices["value"], "FINAL_RESULTS_MMPBSA_0.dat")
+        selected = complex_workflow.on_select_mmpbsa_report(
+            self.working_directory_path, "md_0.xtc", None, 42, "FINAL_RESULTS_MMPBSA_7.dat")
+        self.assertEqual(refresh(self.working_directory_path, names, 0, selected)["value"], "FINAL_RESULTS_MMPBSA_7.dat")
+        self.assertIsNone(refresh(self.working_directory_path, names, 42, selected)["value"])
+        result = complex_workflow.on_load_mmpbsa_results(self.working_directory_path,
+            "FINAL_RESULTS_MMPBSA_7.dat", "structure.gro", "md_0.xtc", "mmpbsa_0.in")
+        self.assertEqual(set(result[1]["Method"]), {"GB", "PB"})
+        self.assertEqual(result[3].axes[0].get_xlabel(), "Frame")
+        self.assertIsNotNone(result[4])
+        self.assertIsNone(result[5])
+        self.assertIn("FINAL_DECOMP_MMPBSA_7.csv", result[-1])
+        self.assertEqual(complex_workflow.mmpbsa_export_seed("FINAL_RESULTS_MMPBSA_7.dat", 0), 7)
+
     def test_loading_before_the_run_finishes_says_so(self):
         files, frame, figure, series, histogram, decomposition, decomposition_figure, status = \
             complex_workflow.on_load_mmpbsa_results(

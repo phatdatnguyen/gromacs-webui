@@ -95,7 +95,7 @@ class GmxAnalysisCommandTests(WorkingDirectoryTestCase):
 class PcaCommandTests(WorkingDirectoryTestCase):
     """gmx covar and anaeig are legacy tools that prompt for two groups."""
 
-    def capture(self, module, first=1, second=2, selection="backbone"):
+    def capture(self, module, first=1, second=2, selection="backbone", trajectory="md.xtc"):
         with unittest.mock.patch.object(complex_workflow, "list_gmx_index_groups", return_value=[("LIG", 74)]), \
                 unittest.mock.patch.object(module, "run_checked_command") as run, \
                 unittest.mock.patch.object(module, "read_xvg") as read, \
@@ -104,7 +104,7 @@ class PcaCommandTests(WorkingDirectoryTestCase):
             read.return_value = {"frame": unittest.mock.MagicMock(), "title": "",
                                  "xlabel": "", "ylabel": ""}
             streams = streamed(module.on_run_pca(
-                self.working_directory_path, "md.tpr", "md.xtc", selection, first, second,
+                self.working_directory_path, "md.tpr", trajectory, selection, first, second,
                 "pca_index.ndx", "pca_eigenvec.trr", "pca_eigenval.xvg", "pca_2dproj.xvg"))
         return [call.args[0] for call in run.call_args_list], run, streams[-1]
 
@@ -130,8 +130,11 @@ class PcaCommandTests(WorkingDirectoryTestCase):
     def test_it_runs_select_then_covar_then_anaeig(self):
         for module in (workflow, complex_workflow):
             with self.subTest(module=module.__name__):
-                commands, _, _ = self.capture(module)
+                commands, _, _ = self.capture(module, trajectory="md_17_fit.xtc")
                 self.assertEqual([cmd[1] for cmd in commands], ["select", "covar", "anaeig"])
+                covar = commands[1]
+                self.assertEqual(covar[covar.index("-av") + 1], "pca_average_17.pdb")
+                self.assertEqual(covar[covar.index("-l") + 1], "pca_covar_17.log")
 
     def test_an_index_file_is_built_and_reused_by_both_legacy_tools(self):
         """One group in the index leaves covar and anaeig nothing to prompt about,

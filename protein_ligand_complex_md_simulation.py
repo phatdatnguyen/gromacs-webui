@@ -517,7 +517,8 @@ def on_file_list_change(working_directory_path: str, protein_structure_file_name
                         make_mol_whole_output_traj_file_name: str, center_protein_output_traj_file_name: str,
                         fit_backbone_output_traj_file_name: str,
                         selected_analysis_inputs: dict | None = None,
-                        ligand_topology_method: str = "ACPYPE") -> tuple[Any, ...]:
+                        ligand_topology_method: str = "ACPYPE",
+                        selected_report: dict | None = None, seed: int = 0) -> tuple[Any, ...]:
     """Refresh the file table and re-point every file dropdown.
 
     Each argument is the current value of the matching output-name textbox, so a
@@ -577,24 +578,6 @@ def on_file_list_change(working_directory_path: str, protein_structure_file_name
     # Both GROMACS and MDAnalysis accept compressed XTC and full-precision TRR.
     trajectory_files = [f for f in files if f.lower().endswith(('.xtc', '.trr'))]
     viewer_trajectory_files = trajectory_files
-    # Companion result paths are fixed, so an arbitrary .dat summary cannot be
-    # paired safely. Offer only gmx_MMPBSA's canonical summary. A legacy summary
-    # under mmpbsa/ is exposed by the same basename; the loader migrates its full
-    # artifact set into the job root before parsing it.
-    results_files = []
-    if MMPBSA_RESULTS_FILE_NAME in files:
-        results_files.append(MMPBSA_RESULTS_FILE_NAME)
-    else:
-        try:
-            legacy_summary = os.path.join(
-                _legacy_mmpbsa_directory(working_directory_path),
-                MMPBSA_RESULTS_FILE_NAME,
-            )
-            if os.path.isfile(legacy_summary):
-                results_files.append(MMPBSA_RESULTS_FILE_NAME)
-        except (OSError, ValueError):
-            pass
-
     # Either upload can arrive first. Only preselect a structure for its own role.
     protein_topology_input_file_name_value = (protein_structure_file_name
                                               if protein_structure_file_name in structure_files else None)
@@ -829,10 +812,8 @@ def on_file_list_change(working_directory_path: str, protein_structure_file_name
     if analysis_topology not in topology_files:
         analysis_topology = prod_md_input_topology_file_name_value
 
-    # The only safe summary name is the one whose companion artifact names are
-    # defined above (and used by the loader).
-    mmpbsa_results_file_name_value = (MMPBSA_RESULTS_FILE_NAME
-                                      if results_files else None)
+    results_dropdown = on_refresh_mmpbsa_reports(working_directory_path, files,
+        analysis_replica_seed(analysis_trajectory, analysis_tpr, seed), selected_report)
 
     return file_df, \
         gr.update(choices=structure_files, value=protein_topology_input_file_name_value), \
@@ -875,14 +856,7 @@ def on_file_list_change(working_directory_path: str, protein_structure_file_name
         gr.update(choices=viewer_trajectory_files, value=analysis_trajectory), \
         gr.update(choices=run_input_files, value=analysis_tpr), \
         gr.update(choices=topology_files, value=analysis_topology), \
-        gr.update(choices=results_files, value=mmpbsa_results_file_name_value)
-
-def on_select_analysis_inputs(working_directory_path: str, structure_file_name: str | None,
-                              trajectory_file_name: str | None, tpr_file_name: str | None,
-                              topology_file_name: str | None) -> dict:
-    """Remember user selections. Automatic defaults can follow newly produced files."""
-    return dict(directory=working_directory_path, structure=structure_file_name,
-                trajectory=trajectory_file_name, tpr=tpr_file_name, topology=topology_file_name)
+        results_dropdown
 
 def on_select_file(evt: gr.SelectData) -> tuple[Any, ...]:
     """Route the clicked file row to the structure or text viewer state."""
@@ -3192,7 +3166,7 @@ def on_run_pca(working_directory_path: str, run_input_file_name: str, input_traj
                pca_selection: str, first_eigenvector: int, second_eigenvector: int,
                pca_index_file_name: str, pca_eigenvector_file_name: str,
                pca_eigenvalue_file_name: str,
-               pca_projection_file_name: str) -> Any:
+               pca_projection_file_name: str, seed: int | None = None) -> Any:
     """Principal component analysis of the trajectory, via gmx covar and anaeig.
 
     A generator: three commands run back to back and covar is the slow one, so
@@ -3228,6 +3202,7 @@ def on_run_pca(working_directory_path: str, run_input_file_name: str, input_traj
         yield files, None, None, None, None, format_running_status(select_cmd, "Step 1 of 3")
         run_checked_command(select_cmd, cwd=working_directory_path, stdin_input="")
 
+        seed = analysis_replica_seed(input_traj_file_name, run_input_file_name, seed)
         covar_cmd = [
             "gmx", "covar",
             "-s", run_input_file_name,
@@ -3235,8 +3210,8 @@ def on_run_pca(working_directory_path: str, run_input_file_name: str, input_traj
             "-n", pca_index_file_name,
             "-o", pca_eigenvalue_file_name,
             "-v", pca_eigenvector_file_name,
-            "-av", "pca_average.pdb",
-            "-l", "pca_covar.log",
+            "-av", seeded_file_name("pca_average.pdb", seed),
+            "-l", seeded_file_name("pca_covar.log", seed),
             "-xvg", "xmgrace"
         ]
         print(f"Running command (in {working_directory_path}): {' '.join(covar_cmd)}")
@@ -3354,6 +3329,44 @@ def _legacy_mmpbsa_directory(working_directory_path: str) -> str:
     return str(legacy_directory)
 
 
+# Only these summaries have a known set of matching companion reports.
+_MMPBSA_SUMMARY = re.compile(r"FINAL_RESULTS_MMPBSA(?:_(-1|0|[1-9][0-9]{0,9}))?\.dat")
+
+
+def _is_mmpbsa_summary(name: str | None) -> bool:
+    match = _MMPBSA_SUMMARY.fullmatch(name or "")
+    return bool(match and (match[1] is None or int(match[1]) <= 2_147_483_647))
+
+
+def mmpbsa_export_seed(summary: str | None, fallback: int | None) -> int | None:
+    match = _MMPBSA_SUMMARY.fullmatch(summary or "")
+    return int(match[1]) if match and match[1] else fallback
+
+
+def on_select_mmpbsa_report(working_directory_path: str, trajectory: str | None, run_input: str | None,
+                           fallback: int, summary: str | None) -> dict:
+    return dict(directory=working_directory_path, seed=analysis_replica_seed(trajectory, run_input, fallback),
+                summary=summary)
+
+
+def on_refresh_mmpbsa_reports(working_directory_path: str, files: list[str] | None,
+                              seed: int | None, selected: dict | None) -> GradioUpdate:
+    """Keep an explicit report selection while refreshing files for the same replica."""
+    reports = [name for name in (files or ()) if _is_mmpbsa_summary(name)]
+    if MMPBSA_RESULTS_FILE_NAME not in reports:
+        try:
+            if (Path(_legacy_mmpbsa_directory(working_directory_path)) / MMPBSA_RESULTS_FILE_NAME).is_file():
+                reports.append(MMPBSA_RESULTS_FILE_NAME)
+        except (OSError, ValueError):
+            pass
+    summary = next((name for name in reports if mmpbsa_export_seed(name, None) == seed),
+                   MMPBSA_RESULTS_FILE_NAME if MMPBSA_RESULTS_FILE_NAME in reports else None)
+    if (isinstance(selected, dict) and selected.get("directory") == working_directory_path
+            and selected.get("seed") == seed and selected.get("summary") in reports):
+        summary = selected["summary"]
+    return gr.update(choices=reports, value=summary)
+
+
 def _restore_legacy_mmpbsa_results(working_directory_path: str,
                                     legacy_directory_path: str,
                                     selected_results_file_name: str,
@@ -3469,7 +3482,7 @@ def on_run_mmpbsa(working_directory_path: str, run_input_file_name: str,
                   input_traj_file_name: str, input_topology_file_name: str,
                   mmpbsa_input_file_name: str, mmpbsa_index_file_name: str,
                   receptor_selection: str, ligand_selection: str, mmpbsa_processes: int,
-                  process_state: ProcessStateDict) -> tuple[Any, ...]:
+                  process_state: ProcessStateDict, seed: int | None = None) -> tuple[Any, ...]:
     """Start an MM-PBSA/MM-GBSA run, or stop the one already in progress.
 
     gmx_MMPBSA is run as an external command rather than imported: it pins older
@@ -3501,9 +3514,12 @@ def on_run_mmpbsa(working_directory_path: str, run_input_file_name: str,
             raise Exception(get_gmx_mmpbsa_unavailable_reason()
                             or "gmx_MMPBSA was not found. See the Readme for how to install it.")
 
+        seed = analysis_replica_seed(input_traj_file_name, run_input_file_name, seed)
+        log_name = seeded_file_name(MMPBSA_LOG_FILE_NAME, seed)
+        # All replicas share the converter's temporary topology beside the original.
         job_key, claimed, active_proc = _claim_process_output(
             working_directory_path, MMPBSA_RESULTS_FILE_NAME, process_state,
-            "MM-PBSA", f"See {MMPBSA_LOG_FILE_NAME} for details.")
+            "MM-PBSA", f"See {log_name} for details.")
         if not claimed:
             if active_proc is not None:
                 status = (f"{get_process_job_name(process_state)} is already running "
@@ -3524,46 +3540,54 @@ def on_run_mmpbsa(working_directory_path: str, run_input_file_name: str,
         _build_mmpbsa_index(working_directory_path, run_input_file_name, receptor_selection,
                             ligand_selection, mmpbsa_index_file_name)
 
-        # Run beside the topology so relative includes resolve. The file table
-        # filters out the converter's _GMXMMPBSA_* scratch files.
-        cmd = [
-            executable, "-O", "-nogui",
-            "-i", mmpbsa_input_file_name,
-            "-cs", run_input_file_name,
-            "-ct", input_traj_file_name,
-            "-ci", mmpbsa_index_file_name,
-            "-cg", "0", "1",
-            "-cp", input_topology_file_name,
-            "-o", MMPBSA_RESULTS_FILE_NAME,
-            "-eo", MMPBSA_PER_FRAME_FILE_NAME,
-            "-do", MMPBSA_DECOMP_FILE_NAME,
-            "-deo", MMPBSA_DECOMP_PER_FRAME_FILE_NAME
+        # The engine writes fixed names such as COM.prmtop and COMPACT_MMXSA_RESULTS.mmxsa
+        # in its current directory. Give each replica its own, while keeping the topology
+        # beside its original includes and writing public reports into the job directory.
+        run_directory = working_directory_path
+        if seed is not None:
+            run_directory = validate_local_file_path(working_directory_path, seeded_file_name("mmpbsa", seed))
+            Path(run_directory).mkdir(exist_ok=True)
+
+        cmd = [executable, "-O", "-nogui", "-cg", "0", "1"]
+        paths = [
+            ("-i", mmpbsa_input_file_name),
+            ("-cs", run_input_file_name),
+            ("-ct", input_traj_file_name),
+            ("-ci", mmpbsa_index_file_name),
+            ("-cp", input_topology_file_name),
+            ("-o", seeded_file_name(MMPBSA_RESULTS_FILE_NAME, seed)),
+            ("-eo", seeded_file_name(MMPBSA_PER_FRAME_FILE_NAME, seed)),
+            ("-do", seeded_file_name(MMPBSA_DECOMP_FILE_NAME, seed)),
+            ("-deo", seeded_file_name(MMPBSA_DECOMP_PER_FRAME_FILE_NAME, seed)),
         ]
+        for flag, name in paths:
+            path = validate_local_file_path(working_directory_path, name)
+            cmd.extend([flag, os.path.relpath(path, run_directory)])
         if int(mmpbsa_processes) > 1:
             cmd = [get_mpirun_beside(executable), "-np", str(int(mmpbsa_processes))] + cmd + ["MPI"]
 
-        print(f"Running command (in {working_directory_path}): {' '.join(cmd)}")
+        print(f"Running command (in {run_directory}): {' '.join(cmd)}")
 
         # Everything the run prints goes to a log in the job directory, so a
         # failure can be read in the text viewer instead of only in the terminal
         # the server happens to be attached to. The handle is closed straight
         # away; the child keeps its own descriptor.
-        log_file_path = os.path.join(working_directory_path, MMPBSA_LOG_FILE_NAME)
+        log_file_path = validate_local_file_path(working_directory_path, log_name)
         with open(log_file_path, "w") as log_file:
             # stdin is closed: gmx_MMPBSA prompts before overwriting in some paths,
             # and an inherited stdin would wait on an answer nobody sees.
-            proc = subprocess.Popen(cmd, cwd=working_directory_path, text=True,
+            proc = subprocess.Popen(cmd, cwd=run_directory, text=True,
                                     stdin=subprocess.DEVNULL, stdout=log_file,
                                     stderr=subprocess.STDOUT,
                                     start_new_session=True,
                                     env=get_gmx_mmpbsa_environment(executable))
         _activate_process(proc, process_state, job_key, "MM-PBSA",
                           working_directory_path,
-                          f"See {MMPBSA_LOG_FILE_NAME} for details.")
+                          f"See {log_name} for details.")
 
         status = (f"MM-PBSA started. This can take a long time; load the results when "
                   f"the button returns to Start. Progress and any error are written to "
-                  f"{MMPBSA_LOG_FILE_NAME}, which opens in the text viewer. "
+                  f"{log_name}, which opens in the text viewer. "
                   f"{resource_status}")
 
         return get_files_in_working_directory(working_directory_path), f"<span style='color:orange;'>{status}</span>", process_state, gr.update(value="Stop", variant="stop")
@@ -3578,33 +3602,32 @@ def on_run_mmpbsa(working_directory_path: str, run_input_file_name: str,
 
 def on_load_mmpbsa_results(working_directory_path: str, mmpbsa_results_file_name: str,
                            structure_file_name: str, input_traj_file_name: str,
-                           mmpbsa_input_file_name: str) -> tuple[Any, ...]:
+                           mmpbsa_input_file_name: str, analysis_seed: int | None = None) -> tuple[Any, ...]:
     """Read the finished run's energy decomposition into a table and a bar chart.
 
     Separate from the run button because the run is asynchronous: nothing can be
     returned at the moment it is launched.
     """
     try:
-        if mmpbsa_results_file_name != MMPBSA_RESULTS_FILE_NAME:
-            raise ValueError(
-                f"Only {MMPBSA_RESULTS_FILE_NAME} can be loaded because its "
-                "companion per-frame and decomposition file names are fixed."
-            )
+        if not _is_mmpbsa_summary(mmpbsa_results_file_name):
+            raise ValueError(f"Select {MMPBSA_RESULTS_FILE_NAME} or a seed-specific MM-PBSA summary.")
+        seed = mmpbsa_export_seed(mmpbsa_results_file_name, None)
+        log_name = seeded_file_name(MMPBSA_LOG_FILE_NAME, seed)
         legacy_directory_path: str | None = None
         restore_only_missing = False
         results_file_path = os.path.join(working_directory_path, mmpbsa_results_file_name)
-        legacy_path = os.path.join(
-            _legacy_mmpbsa_directory(working_directory_path), mmpbsa_results_file_name)
+        legacy_path = (os.path.join(_legacy_mmpbsa_directory(working_directory_path), mmpbsa_results_file_name)
+                       if seed is None else None)
         if not os.path.exists(results_file_path):
             # Runs started before the move out of the scratch subdirectory left
             # their results there, so those stay readable.
-            if os.path.exists(legacy_path):
+            if legacy_path and os.path.exists(legacy_path):
                 results_file_path = legacy_path
                 legacy_directory_path = os.path.dirname(legacy_path)
             else:
                 raise Exception(f"{mmpbsa_results_file_name} was not found. Has the run "
-                                f"finished? {MMPBSA_LOG_FILE_NAME} shows how far it got.")
-        elif os.path.isfile(legacy_path) and filecmp.cmp(
+                                f"finished? {log_name} shows how far it got.")
+        elif legacy_path and os.path.isfile(legacy_path) and filecmp.cmp(
                 results_file_path, legacy_path, shallow=False):
             # A release between the old and new layouts copied only the summary.
             # Matching summaries identify that interrupted migration without
@@ -3642,12 +3665,12 @@ def on_load_mmpbsa_results(working_directory_path: str, mmpbsa_results_file_name
         # Each extra is loaded on its own: a malformed companion file must cost
         # only its own panel, not the summary table and chart that already parsed.
         histogram_figure, missing = _load_panel(
-            _load_binding_energy_histogram, 1, results_directory_path)
+            _load_binding_energy_histogram, 1, results_directory_path, seed)
         series_figure, series_note = _load_panel(
             _load_binding_energy_series, 1, results_directory_path, working_directory_path,
-            structure_file_name, input_traj_file_name, mmpbsa_input_file_name)
+            structure_file_name, input_traj_file_name, mmpbsa_input_file_name, seed, analysis_seed)
         decomposition, decomposition_figure, decomposition_missing = _load_panel(
-            _load_residue_decomposition, 2, results_directory_path)
+            _load_residue_decomposition, 2, results_directory_path, seed)
 
         status = "MM-PBSA results loaded successfully." + migration_note
         for note in (missing, series_note, decomposition_missing):
@@ -3676,11 +3699,12 @@ def _load_panel(loader: Any, result_count: int, *arguments: Any) -> tuple[Any, .
                                          f"{loader.__name__.removeprefix('_load_')} "
                                          f"panel: {exc}",)
 
-def _load_binding_energy_histogram(results_directory_path: str) -> tuple[Any, str]:
+def _load_binding_energy_histogram(results_directory_path: str, seed: int | None = None) -> tuple[Any, str]:
     """The spread of the binding energy over the frames, if -eo was written."""
-    per_frame_path = os.path.join(results_directory_path, MMPBSA_PER_FRAME_FILE_NAME)
+    per_frame_name = seeded_file_name(MMPBSA_PER_FRAME_FILE_NAME, seed)
+    per_frame_path = validate_local_file_path(results_directory_path, per_frame_name)
     if not os.path.exists(per_frame_path):
-        return None, (f"No {MMPBSA_PER_FRAME_FILE_NAME}, so there is no per-frame "
+        return None, (f"No {per_frame_name}, so there is no per-frame "
                       f"distribution to plot.")
 
     per_frame = parse_mmpbsa_per_frame(per_frame_path)
@@ -3708,12 +3732,12 @@ def _load_binding_energy_histogram(results_directory_path: str) -> tuple[Any, st
         figure.tight_layout()
     return figure, ""
 
-def _load_residue_decomposition(results_directory_path: str) -> tuple[Any, Any, str]:
+def _load_residue_decomposition(results_directory_path: str, seed: int | None = None) -> tuple[Any, Any, str]:
     """Per-residue contributions, if the run enabled decomposition."""
-    decomposition_path = os.path.join(results_directory_path,
-                                      MMPBSA_DECOMP_PER_FRAME_FILE_NAME)
+    decomposition_name = seeded_file_name(MMPBSA_DECOMP_PER_FRAME_FILE_NAME, seed)
+    decomposition_path = validate_local_file_path(results_directory_path, decomposition_name)
     if not os.path.exists(decomposition_path):
-        return None, None, (f"No {MMPBSA_DECOMP_PER_FRAME_FILE_NAME}: tick "
+        return None, None, (f"No {decomposition_name}: tick "
                             f"'Per-residue decomposition' before running to get "
                             f"residue contributions.")
 
@@ -3721,7 +3745,7 @@ def _load_residue_decomposition(results_directory_path: str) -> tuple[Any, Any, 
     if "TOTAL" not in decomposition:
         # The parser tolerates a file without a TOTAL column, so the chart has to
         # as well; the table is still worth showing and exporting.
-        return decomposition, None, (f"{MMPBSA_DECOMP_PER_FRAME_FILE_NAME} has no TOTAL "
+        return decomposition, None, (f"{decomposition_name} has no TOTAL "
                                      f"column, so the contributions are tabulated but "
                                      f"not charted.")
     # Only the residues that matter: a long tail of near-zero contributions
@@ -3746,7 +3770,8 @@ def _load_residue_decomposition(results_directory_path: str) -> tuple[Any, Any, 
 
 def _load_binding_energy_series(results_directory_path: str, working_directory_path: str,
                                 structure_file_name: str, input_traj_file_name: str,
-                                mmpbsa_input_file_name: str) -> tuple[Any, str]:
+                                mmpbsa_input_file_name: str, seed: int | None,
+                                analysis_seed: int | None) -> tuple[Any, str]:
     """Binding energy against simulation time, if the per-frame file was written.
 
     gmx_MMPBSA numbers its frames 1..N over the ones it selected, so the x axis
@@ -3754,7 +3779,8 @@ def _load_binding_energy_series(results_directory_path: str, working_directory_p
     asked for. Falls back to the frame number when the trajectory cannot be
     read, since a plot against frame number still beats no plot.
     """
-    per_frame_path = os.path.join(results_directory_path, MMPBSA_PER_FRAME_FILE_NAME)
+    per_frame_name = seeded_file_name(MMPBSA_PER_FRAME_FILE_NAME, seed)
+    per_frame_path = validate_local_file_path(results_directory_path, per_frame_name)
     if not os.path.exists(per_frame_path):
         return None, ""
 
@@ -3769,8 +3795,15 @@ def _load_binding_energy_series(results_directory_path: str, working_directory_p
 
     note = ""
     times_ns: list[float] = []
-    input_file_path = os.path.join(working_directory_path, mmpbsa_input_file_name)
     try:
+        trajectory_seed = analysis_replica_seed(input_traj_file_name, None, analysis_seed)
+        if seed is not None and trajectory_seed is not None and trajectory_seed != seed:
+            raise ValueError(f"Select the trajectory for seed {seed} to show simulation time.")
+        # The UI now suggests a seeded input even when opening a historical report.
+        if (seed is None and re.fullmatch(r"mmpbsa_-?[0-9]+\.in", mmpbsa_input_file_name or "")
+                and (Path(working_directory_path) / "mmpbsa.in").is_file()):
+            mmpbsa_input_file_name = "mmpbsa.in"
+        input_file_path = validate_local_file_path(working_directory_path, mmpbsa_input_file_name)
         start_frame, interval = read_mmpbsa_frame_selection(input_file_path)
         times_ns = get_trajectory_frame_times_ns(
             os.path.join(working_directory_path, structure_file_name),
@@ -3839,6 +3872,11 @@ def protein_ligand_complex_md_simulation_tab_content() -> None:
             with gr.Column(scale=1):
                 working_directory_dropdown = gr.Dropdown(label="Working Directory", choices=get_working_directories(), value="md", allow_custom_value=True)
                 working_directory_path_state = gr.State()
+                analysis_seed = gr.State(0)
+                analysis_files = AnalysisFileNames()
+                report_files = AnalysisFileNames()
+                report_context = gr.State((None, 0))
+                selected_report_state = gr.State()
                 selected_analysis_inputs_state = gr.State()
                 open_working_directory_button = gr.Button(value="Create/Open Working Directory")
                 working_directory_file_list_state = gr.State()
@@ -4196,7 +4234,7 @@ def protein_ligand_complex_md_simulation_tab_content() -> None:
                                 rmsd_df_state = gr.State()
                                 rmsd_plot = gr.Plot()
                                 with gr.Row():
-                                    rmsd_file_name_texbox = gr.Textbox(label="RMSD File Name", value="RMSD.csv")
+                                    rmsd_file_name_texbox = analysis_files.textbox("RMSD File Name", "RMSD.csv")
                                     rmsd_export_button = gr.Button("Export RMSD (.csv)")
                             with gr.Accordion(label="Minimum distance", open=False):
                                 with gr.Row():
@@ -4204,7 +4242,7 @@ def protein_ligand_complex_md_simulation_tab_content() -> None:
                                 min_dist_df_state = gr.State()
                                 min_dist_plot = gr.Plot()
                                 with gr.Row():
-                                    min_dist_file_name_texbox = gr.Textbox(label="Minimum Distance File Name", value="Minimum_distance.csv")
+                                    min_dist_file_name_texbox = analysis_files.textbox("Minimum Distance File Name", "Minimum_distance.csv")
                                     min_dist_export_button = gr.Button("Export minimum distance (.csv)")
                             with gr.Accordion(label="Center of mass distance", open=False):
                                 with gr.Row():
@@ -4212,7 +4250,7 @@ def protein_ligand_complex_md_simulation_tab_content() -> None:
                                 com_dist_df_state = gr.State()
                                 com_dist_plot = gr.Plot()
                                 with gr.Row():
-                                    com_dist_file_name_texbox = gr.Textbox(label="COM Distance File Name", value="COM_distance.csv")
+                                    com_dist_file_name_texbox = analysis_files.textbox("COM Distance File Name", "COM_distance.csv")
                                     com_dist_export_button = gr.Button("Export COM Distance (.csv)")
                             with gr.Accordion(label="Cα RMSF", open=False):
                                 with gr.Row():
@@ -4220,7 +4258,7 @@ def protein_ligand_complex_md_simulation_tab_content() -> None:
                                 ca_rmsf_df_state = gr.State()
                                 ca_rmsf_plot = gr.Plot()
                                 with gr.Row():
-                                    ca_rmsf_file_name_texbox = gr.Textbox(label="Cα RMSF File Name", value="C_alpha_RMSF.csv")
+                                    ca_rmsf_file_name_texbox = analysis_files.textbox("Cα RMSF File Name", "C_alpha_RMSF.csv")
                                     ca_rmsf_export_button = gr.Button("Export Cα RMSF (.csv)")
                             with gr.Accordion(label="Solvent Accessible Surface Area", open=False):
                                 with gr.Row():
@@ -4228,32 +4266,32 @@ def protein_ligand_complex_md_simulation_tab_content() -> None:
                                     sasa_output_selection_textbox = gr.Textbox(label="Output Selection (optional)", value=f"resname {LIGAND_RESNAME}")
                                     sasa_probe_radius_slider = gr.Slider(label="Probe Radius (nm)", minimum=0.05, maximum=0.30, value=0.14, step=0.01)
                                 with gr.Row():
-                                    sasa_output_file_name_textbox = gr.Textbox(label="Area File Name", value="sasa.xvg")
-                                    sasa_residue_output_file_name_textbox = gr.Textbox(label="Per-residue File Name", value="sasa_residue.xvg")
+                                    sasa_output_file_name_textbox = analysis_files.textbox("Area File Name", "sasa.xvg")
+                                    sasa_residue_output_file_name_textbox = analysis_files.textbox("Per-residue File Name", "sasa_residue.xvg")
                                     sasa_analyze_button = gr.Button("Run", variant="primary")
                                 with gr.Row():
                                     with gr.Column():
                                         sasa_df_state = gr.State()
                                         sasa_plot = gr.Plot()
                                         with gr.Row():
-                                            sasa_file_name_texbox = gr.Textbox(label="SASA File Name", value="SASA.csv")
+                                            sasa_file_name_texbox = analysis_files.textbox("SASA File Name", "SASA.csv")
                                             sasa_export_button = gr.Button("Export SASA (.csv)")
                                     with gr.Column():
                                         sasa_residue_df_state = gr.State()
                                         sasa_residue_plot = gr.Plot()
                                         with gr.Row():
-                                            sasa_residue_file_name_texbox = gr.Textbox(label="Per-residue File Name", value="SASA_per_residue.csv")
+                                            sasa_residue_file_name_texbox = analysis_files.textbox("Per-residue File Name", "SASA_per_residue.csv")
                                             sasa_residue_export_button = gr.Button("Export per-residue (.csv)")
                             with gr.Accordion(label="Radius of Gyration", open=False):
                                 with gr.Row():
                                     gyrate_selection_textbox = gr.Textbox(label="Selection", value="group Protein")
                                     gyrate_mode_dropdown = gr.Dropdown(label="Weighting", choices=["mass", "charge", "geometry"], value="mass")
-                                    gyrate_output_file_name_textbox = gr.Textbox(label="Output File Name", value="gyrate.xvg")
+                                    gyrate_output_file_name_textbox = analysis_files.textbox("Output File Name", "gyrate.xvg")
                                     gyrate_analyze_button = gr.Button("Run", variant="primary")
                                 gyrate_df_state = gr.State()
                                 gyrate_plot = gr.Plot()
                                 with gr.Row():
-                                    gyrate_file_name_texbox = gr.Textbox(label="Gyration File Name", value="Radius_of_gyration.csv")
+                                    gyrate_file_name_texbox = analysis_files.textbox("Gyration File Name", "Radius_of_gyration.csv")
                                     gyrate_export_button = gr.Button("Export gyration (.csv)")
                             with gr.Accordion(label="Principal Component Analysis", open=False):
                                 with gr.Row():
@@ -4262,33 +4300,33 @@ def protein_ligand_complex_md_simulation_tab_content() -> None:
                                     pca_second_eigenvector_slider = gr.Slider(label="Second Eigenvector", minimum=2, maximum=20, value=2, step=1)
                                     pca_analyze_button = gr.Button("Run", variant="primary")
                                 with gr.Row():
-                                    pca_index_file_name_textbox = gr.Textbox(label="Index File Name", value="pca_index.ndx")
-                                    pca_eigenvector_file_name_textbox = gr.Textbox(label="Eigenvector File Name", value="pca_eigenvec.trr")
-                                    pca_eigenvalue_file_name_textbox = gr.Textbox(label="Eigenvalue File Name", value="pca_eigenval.xvg")
-                                    pca_projection_file_name_textbox = gr.Textbox(label="Projection File Name", value="pca_2dproj.xvg")
+                                    pca_index_file_name_textbox = analysis_files.textbox("Index File Name", "pca_index.ndx")
+                                    pca_eigenvector_file_name_textbox = analysis_files.textbox("Eigenvector File Name", "pca_eigenvec.trr")
+                                    pca_eigenvalue_file_name_textbox = analysis_files.textbox("Eigenvalue File Name", "pca_eigenval.xvg")
+                                    pca_projection_file_name_textbox = analysis_files.textbox("Projection File Name", "pca_2dproj.xvg")
                                 with gr.Row():
                                     with gr.Column():
                                         pca_eigenvalue_df_state = gr.State()
                                         pca_eigenvalue_plot = gr.Plot()
                                         with gr.Row():
-                                            pca_eigenvalue_file_name_texbox = gr.Textbox(label="Eigenvalue File Name", value="PCA_eigenvalues.csv")
+                                            pca_eigenvalue_file_name_texbox = analysis_files.textbox("Eigenvalue File Name", "PCA_eigenvalues.csv")
                                             pca_eigenvalue_export_button = gr.Button("Export eigenvalues (.csv)")
                                     with gr.Column():
                                         pca_projection_df_state = gr.State()
                                         pca_projection_plot = gr.Plot()
                                         with gr.Row():
-                                            pca_projection_file_name_texbox = gr.Textbox(label="Projection File Name", value="PCA_projection.csv")
+                                            pca_projection_file_name_texbox = analysis_files.textbox("Projection File Name", "PCA_projection.csv")
                                             pca_projection_export_button = gr.Button("Export projection (.csv)")
                             with gr.Accordion(label="Gibbs Free Energy Landscape", open=False):
                                 with gr.Row():
-                                    fel_projection_file_name_textbox = gr.Textbox(label="Projection File Name", value="pca_2dproj.xvg")
+                                    fel_projection_file_name_textbox = analysis_files.textbox("Projection File Name", "pca_2dproj.xvg")
                                     fel_temperature_slider = gr.Slider(label="Temperature (K)", minimum=100, maximum=500, value=300, step=1)
                                     fel_bin_count_slider = gr.Slider(label="Bins", minimum=20, maximum=200, value=100, step=10)
                                     fel_analyze_button = gr.Button("Run", variant="primary")
                                 fel_df_state = gr.State()
                                 fel_plot = gr.Plot()
                                 with gr.Row():
-                                    fel_file_name_texbox = gr.Textbox(label="Landscape File Name", value="Free_energy_landscape.csv")
+                                    fel_file_name_texbox = analysis_files.textbox("Landscape File Name", "Free_energy_landscape.csv")
                                     fel_export_button = gr.Button("Export landscape (.csv)")
                             with gr.Accordion(label="MM-PBSA / MM-GBSA Binding Energy", open=False):
                                 mmpbsa_availability_markdown = gr.Markdown(get_gmx_mmpbsa_unavailable_reason() or "")
@@ -4304,14 +4342,14 @@ def protein_ligand_complex_md_simulation_tab_content() -> None:
                                 with gr.Row():
                                     mmpbsa_temperature_slider = gr.Slider(label="Temperature (K)", minimum=100, maximum=500, value=300, step=1)
                                     mmpbsa_salt_concentration_slider = gr.Slider(label="Salt Concentration (M)", minimum=0.0, maximum=1.0, value=0.15, step=0.01)
-                                    mmpbsa_input_file_name_textbox = gr.Textbox(label="Input File Name", value="mmpbsa.in")
+                                    mmpbsa_input_file_name_textbox = analysis_files.textbox("Input File Name", "mmpbsa.in")
                                 with gr.Row():
                                     mmpbsa_decomposition_checkbox = gr.Checkbox(label="Per-residue decomposition", value=True)
                                     mmpbsa_decomposition_scheme_dropdown = gr.Dropdown(label="Decomposition Scheme", choices=list(MMPBSA_DECOMPOSITION_SCHEMES), value=2)
                                     mmpbsa_print_residues_textbox = gr.Textbox(label="Residues to Report", value="within 6", info="A gmx_MMPBSA residue selection, e.g. 'within 6' for everything within 6 A of the ligand")
                                     mmpbsa_input_file_button = gr.Button("Generate input file")
                                 with gr.Row():
-                                    mmpbsa_index_file_name_textbox = gr.Textbox(label="Index File Name", value="mmpbsa_index.ndx")
+                                    mmpbsa_index_file_name_textbox = analysis_files.textbox("Index File Name", "mmpbsa_index.ndx")
                                     mmpbsa_processes_slider = gr.Slider(label="MPI Processes", minimum=1, maximum=get_default_cpu_count(), value=1, step=1)
                                     mmpbsa_process_state = gr.State(ProcessStateDict())
                                     run_mmpbsa_button = gr.Button("Start", variant="primary")
@@ -4324,7 +4362,7 @@ def protein_ligand_complex_md_simulation_tab_content() -> None:
                                 mmpbsa_df_state = gr.State()
                                 mmpbsa_plot = gr.Plot()
                                 with gr.Row():
-                                    mmpbsa_file_name_texbox = gr.Textbox(label="Binding Energy File Name", value="MMPBSA_binding_energy.csv")
+                                    mmpbsa_file_name_texbox = report_files.textbox("Binding Energy File Name", "MMPBSA_binding_energy.csv")
                                     mmpbsa_export_button = gr.Button("Export binding energy (.csv)")
                                 with gr.Row():
                                     # Left: how the binding energy moves through the
@@ -4336,20 +4374,11 @@ def protein_ligand_complex_md_simulation_tab_content() -> None:
                                 mmpbsa_decomposition_df_state = gr.State()
                                 mmpbsa_decomposition_plot = gr.Plot()
                                 with gr.Row():
-                                    mmpbsa_decomposition_file_name_texbox = gr.Textbox(label="Residue Contribution File Name", value="MMPBSA_residue_contribution.csv")
+                                    mmpbsa_decomposition_file_name_texbox = report_files.textbox("Residue Contribution File Name", "MMPBSA_residue_contribution.csv")
                                     mmpbsa_decomposition_export_button = gr.Button("Export residue contribution (.csv)")
 
     # Working directory interactions
-    working_directory_open_outputs = [
-        working_directory_dropdown, working_directory_path_state,
-        working_directory_file_list_state, clean_working_directory_button,
-        protein_structure_file, ligand_structure_file,
-        selected_file_state, selected_structure_file_state, selected_text_file_state,
-        delete_file_button, view_structure_button,
-        structure_viewer_status_markdown, structure_viewer_html,
-        trajectory_viewer_status_markdown, trajectory_viewer_html,
-        view_text_file_button, text_file_viewer_textarea, save_text_file_button,
-        status_markdown,
+    analysis_results = [
         rmsd_df_state, rmsd_plot,
         min_dist_df_state, min_dist_plot,
         com_dist_df_state, com_dist_plot,
@@ -4360,9 +4389,24 @@ def protein_ligand_complex_md_simulation_tab_content() -> None:
         pca_eigenvalue_df_state, pca_eigenvalue_plot,
         pca_projection_df_state, pca_projection_plot,
         fel_df_state, fel_plot,
+    ]
+    report_results = [
         mmpbsa_df_state, mmpbsa_plot,
         mmpbsa_time_series_plot, mmpbsa_histogram_plot,
         mmpbsa_decomposition_df_state, mmpbsa_decomposition_plot,
+    ]
+    working_directory_open_outputs = [
+        working_directory_dropdown, working_directory_path_state,
+        working_directory_file_list_state, clean_working_directory_button,
+        protein_structure_file, ligand_structure_file,
+        selected_file_state, selected_structure_file_state, selected_text_file_state,
+        delete_file_button, view_structure_button,
+        structure_viewer_status_markdown, structure_viewer_html,
+        trajectory_viewer_status_markdown, trajectory_viewer_html,
+        view_text_file_button, text_file_viewer_textarea, save_text_file_button,
+        status_markdown,
+        *analysis_results,
+        *report_results,
         run_nvt_equilibration_button, run_npt_equilibration_button,
         run_prod_md_button, continue_prod_md_button, run_mmpbsa_button,
     ]
@@ -4376,6 +4420,27 @@ def protein_ligand_complex_md_simulation_tab_content() -> None:
                        analysis_run_input_file_name_dropdown, mmpbsa_input_topology_file_name_dropdown]
     gr.on(triggers=[component.input for component in analysis_inputs], fn=on_select_analysis_inputs,
           inputs=[working_directory_path_state, *analysis_inputs], outputs=selected_analysis_inputs_state)
+    replica_inputs = [analysis_input_traj_file_name_dropdown, analysis_run_input_file_name_dropdown,
+                      nvt_random_seed_slider]
+    gr.on(triggers=[field.change for field in replica_inputs], fn=analysis_replica_seed,
+          inputs=replica_inputs, outputs=analysis_seed)
+    analysis_files.bind(analysis_seed, analysis_results)
+    analysis_seed.change(refresh_open_directory(on_refresh_mmpbsa_reports),
+        [working_directory_path_state, working_directory_file_list_state, analysis_seed, selected_report_state],
+        mmpbsa_results_file_name_dropdown)
+    def report_selection(summary, seed):
+        return summary, mmpbsa_export_seed(summary, seed)
+
+    def reset_report_results(selection):
+        return [*report_files.for_seed(selection[1]), *([None] * len(report_results))]
+
+    gr.on(triggers=[mmpbsa_results_file_name_dropdown.change, analysis_seed.change],
+          fn=report_selection, inputs=[mmpbsa_results_file_name_dropdown, analysis_seed],
+          outputs=report_context)
+    report_context.change(reset_report_results, report_context, [*report_files.fields, *report_results])
+    mmpbsa_results_file_name_dropdown.input(on_select_mmpbsa_report,
+        [working_directory_path_state, *replica_inputs, mmpbsa_results_file_name_dropdown],
+        selected_report_state)
     file_list_inputs = [
         working_directory_path_state,
         protein_structure_file_name_textbox, ligand_structure_file_name_textbox, protein_topology_output_file_name_textbox, ligand_output_file_name_textbox, protein_topology_output_topology_file_name_textbox,
@@ -4387,7 +4452,7 @@ def protein_ligand_complex_md_simulation_tab_content() -> None:
         npt_equilibration_parameter_file_name_textbox, npt_equilibration_run_input_file_name_textbox,
         prod_md_parameter_file_name_textbox, prod_md_run_input_file_name_textbox,
         make_mol_whole_output_traj_file_name_textbox, center_protein_output_traj_file_name_textbox, fit_backbone_output_traj_file_name_textbox,
-        selected_analysis_inputs_state, ligand_topology_method_radio
+        selected_analysis_inputs_state, ligand_topology_method_radio, selected_report_state, nvt_random_seed_slider
     ]
     file_list_outputs = [
         working_directory_file_dataframe, protein_topology_input_file_name_dropdown, ligand_topology_input_file_name_dropdown,
@@ -4525,15 +4590,15 @@ def protein_ligand_complex_md_simulation_tab_content() -> None:
     ca_rmsf_analyze_button.click(on_analyze_rmsf, [working_directory_path_state, analysis_structure_file_name_dropdown, analysis_input_traj_file_name_dropdown, analysis_run_input_file_name_dropdown], [ca_rmsf_df_state, ca_rmsf_plot, status_markdown])
     sasa_analyze_button.click(on_analyze_sasa, [working_directory_path_state, analysis_run_input_file_name_dropdown, analysis_input_traj_file_name_dropdown, sasa_surface_selection_textbox, sasa_output_selection_textbox, sasa_probe_radius_slider, sasa_output_file_name_textbox, sasa_residue_output_file_name_textbox], [working_directory_file_list_state, sasa_df_state, sasa_plot, sasa_residue_df_state, sasa_residue_plot, status_markdown])
     mmpbsa_input_file_button.click(on_generate_mmpbsa_input_file, [working_directory_path_state, mmpbsa_input_file_name_textbox, mmpbsa_start_frame_textbox, mmpbsa_end_frame_textbox, mmpbsa_interval_slider, mmpbsa_salt_concentration_slider, mmpbsa_temperature_slider, mmpbsa_method_checkboxgroup, mmpbsa_decomposition_checkbox, mmpbsa_decomposition_scheme_dropdown, mmpbsa_print_residues_textbox], [working_directory_file_list_state, status_markdown])
-    mmpbsa_run_event = run_mmpbsa_button.click(on_run_mmpbsa, [working_directory_path_state, analysis_run_input_file_name_dropdown, analysis_input_traj_file_name_dropdown, mmpbsa_input_topology_file_name_dropdown, mmpbsa_input_file_name_textbox, mmpbsa_index_file_name_textbox, mmpbsa_receptor_selection_textbox, mmpbsa_ligand_selection_textbox, mmpbsa_processes_slider, mmpbsa_process_state], [working_directory_file_list_state, status_markdown, mmpbsa_process_state, run_mmpbsa_button])
+    mmpbsa_run_event = run_mmpbsa_button.click(on_run_mmpbsa, [working_directory_path_state, analysis_run_input_file_name_dropdown, analysis_input_traj_file_name_dropdown, mmpbsa_input_topology_file_name_dropdown, mmpbsa_input_file_name_textbox, mmpbsa_index_file_name_textbox, mmpbsa_receptor_selection_textbox, mmpbsa_ligand_selection_textbox, mmpbsa_processes_slider, mmpbsa_process_state, nvt_random_seed_slider], [working_directory_file_list_state, status_markdown, mmpbsa_process_state, run_mmpbsa_button])
     mmpbsa_run_event.then(_process_timer_update, mmpbsa_process_state,
                           mmpbsa_timer, queue=False)
     mmpbsa_timer.tick(_sync_process_state_with_timer,
         [working_directory_path_state, mmpbsa_process_state],
         [working_directory_file_list_state, status_markdown,
          run_mmpbsa_button, mmpbsa_timer])
-    mmpbsa_load_button.click(on_load_mmpbsa_results, [working_directory_path_state, mmpbsa_results_file_name_dropdown, analysis_structure_file_name_dropdown, analysis_input_traj_file_name_dropdown, mmpbsa_input_file_name_textbox], [working_directory_file_list_state, mmpbsa_df_state, mmpbsa_plot, mmpbsa_time_series_plot, mmpbsa_histogram_plot, mmpbsa_decomposition_df_state, mmpbsa_decomposition_plot, status_markdown])
-    pca_analyze_button.click(on_run_pca, [working_directory_path_state, analysis_run_input_file_name_dropdown, analysis_input_traj_file_name_dropdown, pca_selection_textbox, pca_first_eigenvector_slider, pca_second_eigenvector_slider, pca_index_file_name_textbox, pca_eigenvector_file_name_textbox, pca_eigenvalue_file_name_textbox, pca_projection_file_name_textbox], [working_directory_file_list_state, pca_eigenvalue_df_state, pca_eigenvalue_plot, pca_projection_df_state, pca_projection_plot, status_markdown])
+    mmpbsa_load_button.click(on_load_mmpbsa_results, [working_directory_path_state, mmpbsa_results_file_name_dropdown, analysis_structure_file_name_dropdown, analysis_input_traj_file_name_dropdown, mmpbsa_input_file_name_textbox, analysis_seed], [working_directory_file_list_state, mmpbsa_df_state, mmpbsa_plot, mmpbsa_time_series_plot, mmpbsa_histogram_plot, mmpbsa_decomposition_df_state, mmpbsa_decomposition_plot, status_markdown])
+    pca_analyze_button.click(on_run_pca, [working_directory_path_state, analysis_run_input_file_name_dropdown, analysis_input_traj_file_name_dropdown, pca_selection_textbox, pca_first_eigenvector_slider, pca_second_eigenvector_slider, pca_index_file_name_textbox, pca_eigenvector_file_name_textbox, pca_eigenvalue_file_name_textbox, pca_projection_file_name_textbox, nvt_random_seed_slider], [working_directory_file_list_state, pca_eigenvalue_df_state, pca_eigenvalue_plot, pca_projection_df_state, pca_projection_plot, status_markdown])
     fel_analyze_button.click(on_analyze_free_energy_landscape, [working_directory_path_state, fel_projection_file_name_textbox, fel_temperature_slider, fel_bin_count_slider], [fel_df_state, fel_plot, status_markdown])
     gyrate_analyze_button.click(on_analyze_gyrate, [working_directory_path_state, analysis_run_input_file_name_dropdown, analysis_input_traj_file_name_dropdown, gyrate_selection_textbox, gyrate_mode_dropdown, gyrate_output_file_name_textbox], [working_directory_file_list_state, gyrate_df_state, gyrate_plot, status_markdown])
     rmsd_export_button.click(on_export_df, [working_directory_path_state, rmsd_df_state, rmsd_file_name_texbox], [working_directory_file_list_state, status_markdown])

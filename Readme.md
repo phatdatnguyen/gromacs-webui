@@ -134,7 +134,7 @@ The converter uses the simulation installation's `GMXDATA/top` directory for
 force-field includes such as `charmm36.ff/forcefield.itp`. For a nonstandard
 installation, set `GMXDATA` to the directory containing `top` before starting the WebUI.
 If a run stops during topology conversion, the WebUI writes the converter's
-output to `mmpbsa_run.log` in the working directory.
+output to the replica's run log, for example `mmpbsa_run_0.log`, in the working directory.
 
 ## Analysis
 
@@ -222,6 +222,15 @@ and production in order. With seed `42`, their files use the stems `nvt_42`,
 Changing the seed updates the suggested names. You can edit them before generating files.
 With `-1`, GROMACS picks the velocity seed and the filenames use the literal
 `-1` suffix, so repeated automatic runs need distinct names or directories.
+
+Analysis filenames follow the selected production trajectory. For example,
+`md_42_center.xtc` gives `sasa_42.xvg` and, in the complex workflow,
+`RMSD_42.csv`, `Minimum_distance_42.csv`, and `FINAL_RESULTS_MMPBSA_42.dat`.
+For a custom trajectory name, the app uses the seed from the selected production
+TPR, then the NVT slider if both names are custom. You can edit the suggested
+filenames. Each MM-PBSA summary loads its own per-frame and decomposition reports.
+The converter's fixed-name files, including `COMPACT_MMXSA_RESULTS.mmxsa`, are
+kept in a per-seed subdirectory such as `mmpbsa_42/`.
 
 Production inherits the equilibrated velocities. Use **Resume interrupted
 production MD** with the matching checkpoint to finish an interrupted run.

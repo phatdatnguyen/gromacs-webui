@@ -5569,6 +5569,59 @@ def replica_file_names(seed: int) -> tuple[str, ...]:
             f"md_{seed}_center.xtc", f"md_{seed}_fit.xtc")
 
 
+def analysis_replica_seed(trajectory: str | None, run_input: str | None,
+                          fallback: int | None = None) -> int | None:
+    """Read the seed from the selected dynamics trajectory, then its run input."""
+    for name, extension in ((trajectory, "xtc|trr"), (run_input, "tpr")):
+        match = re.fullmatch(
+            rf"(?:md|nvt|npt)_(-1|0|[1-9][0-9]{{0,9}})(?:_[\w.-]+)?\.(?:{extension})",
+            name or "", flags=re.IGNORECASE)
+        if match and int(match[1]) <= 2_147_483_647:
+            return int(match[1])
+    return fallback
+
+
+def seeded_file_name(name: str, seed: int | None) -> str:
+    """Insert the NVT seed before the extension, retaining historical names for None."""
+    if seed is None:
+        return name
+    seed = _exact_integer_in_range(seed, "NVT random seed", -1, 2_147_483_647)
+    stem, extension = os.path.splitext(name)
+    return f"{stem}_{seed}{extension}"
+
+
+class AnalysisFileNames:
+    """Keep the editable analysis fields and their original basenames in UI order."""
+
+    def __init__(self) -> None:
+        self.fields: dict[Any, str] = {}
+
+    def textbox(self, label: str, name: str) -> Any:
+        import gradio as gr
+
+        field = gr.Textbox(label=label, value=seeded_file_name(name, 0))
+        self.fields[field] = name
+        return field
+
+    def for_seed(self, seed: int | None) -> list[str]:
+        return [seeded_file_name(name, seed) for name in self.fields.values()]
+
+    def bind(self, seed_state: Any, results: list[Any]) -> None:
+        """Change the suggested names and clear the previous replica's tables together."""
+        def reset_analysis_results(seed):
+            return self.for_seed(seed) + [None] * len(results)
+
+        seed_state.change(reset_analysis_results, seed_state, [*self.fields, *results])
+
+
+def on_select_analysis_inputs(working_directory_path: str, structure_file_name: str | None,
+                              trajectory_file_name: str | None, tpr_file_name: str | None,
+                              topology_file_name: str | None = None) -> dict:
+    """Remember manual selections across analysis file writes within this job."""
+    return dict(directory=working_directory_path, structure=structure_file_name,
+                trajectory=trajectory_file_name, tpr=tpr_file_name, topology=topology_file_name)
+
+
 def refresh_open_directory(callback: Callable[..., Any]) -> Callable[..., Any]:
     """Allow changing replica and topology controls before a job has been opened."""
     @wraps(callback)
@@ -5857,10 +5910,7 @@ def require_matching_resume_files(working_directory_path: str,
         raise ValueError(f"Checkpoint file '{checkpoint_file_name}' does not exist.")
     return run_input_file_name, checkpoint_file_name
 
-# gmx_MMPBSA runs in the job directory, because a topology's #include lines only
-# resolve beside it, and leaves dozens of these behind. They are working files,
-# not results, so they are hidden the same way GROMACS backups are. Both tabs
-# browse the same directories, so both have to hide them.
+# Older MM-PBSA runs left converter scratch files in the main file listing.
 MMPBSA_SCRATCH_PREFIX: str = "_GMXMMPBSA_"
 
 # Columns 18-20 of a PDB ATOM/HETATM/TER record, 1-based and inclusive.
