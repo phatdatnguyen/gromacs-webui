@@ -2891,7 +2891,7 @@ def protein_md_simulation_tab_content() -> None:
                                     pca_second_eigenvector_slider = gr.Slider(label="Second Eigenvector", minimum=2, maximum=20, value=2, step=1)
                                     pca_analyze_button = gr.Button("Run", variant="primary")
                                 with gr.Row():
-                                    pca_index_file_name_textbox = analysis_files.textbox("Index File Name", "pca_index.ndx")
+                                    pca_index_file_name_textbox = gr.Textbox(label="Index File Name", value="pca_index.ndx")
                                     pca_eigenvector_file_name_textbox = analysis_files.textbox("Eigenvector File Name", "pca_eigenvec.trr")
                                     pca_eigenvalue_file_name_textbox = analysis_files.textbox("Eigenvalue File Name", "pca_eigenval.xvg")
                                     pca_projection_file_name_textbox = analysis_files.textbox("Projection File Name", "pca_2dproj.xvg")

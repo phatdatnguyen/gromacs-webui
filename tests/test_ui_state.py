@@ -18,6 +18,10 @@ class WorkingDirectoryUIResetTests(WorkingDirectoryTestCase):
         import webui
 
         callbacks = list(webui.blocks.fns.values())
+        index_fields = [field for item in callbacks if item.name in ("on_run_pca", "on_run_mmpbsa")
+                        for field in item.inputs if field.label == "Index File Name"]
+        self.assertCountEqual([field.value for field in index_fields],
+                              ["pca_index.ndx", "pca_index.ndx", "mmpbsa_index.ndx"])
         seed_callbacks = [callback for callback in callbacks if callback.fn is utils.analysis_replica_seed]
         self.assertEqual(len(seed_callbacks), 2)
         for callback in seed_callbacks:
@@ -30,6 +34,7 @@ class WorkingDirectoryUIResetTests(WorkingDirectoryTestCase):
             self.assertEqual(callback.fn("nvt_9.trr", "custom.tpr", 0), 9)
             updater, = [item for item in callbacks if item.inputs == callback.outputs
                         and any(getattr(field, "value", None) == "sasa_0.xvg" for field in item.outputs)]
+            self.assertTrue(all(field not in updater.outputs for field in index_fields))
             updates = updater.fn(42)
             names = [value for value in updates if value is not None]
             for field, name in zip(updater.outputs[:len(names)], names, strict=True):

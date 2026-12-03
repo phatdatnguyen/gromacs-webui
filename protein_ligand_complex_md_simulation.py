@@ -4300,7 +4300,7 @@ def protein_ligand_complex_md_simulation_tab_content() -> None:
                                     pca_second_eigenvector_slider = gr.Slider(label="Second Eigenvector", minimum=2, maximum=20, value=2, step=1)
                                     pca_analyze_button = gr.Button("Run", variant="primary")
                                 with gr.Row():
-                                    pca_index_file_name_textbox = analysis_files.textbox("Index File Name", "pca_index.ndx")
+                                    pca_index_file_name_textbox = gr.Textbox(label="Index File Name", value="pca_index.ndx")
                                     pca_eigenvector_file_name_textbox = analysis_files.textbox("Eigenvector File Name", "pca_eigenvec.trr")
                                     pca_eigenvalue_file_name_textbox = analysis_files.textbox("Eigenvalue File Name", "pca_eigenval.xvg")
                                     pca_projection_file_name_textbox = analysis_files.textbox("Projection File Name", "pca_2dproj.xvg")
@@ -4349,7 +4349,7 @@ def protein_ligand_complex_md_simulation_tab_content() -> None:
                                     mmpbsa_print_residues_textbox = gr.Textbox(label="Residues to Report", value="within 6", info="A gmx_MMPBSA residue selection, e.g. 'within 6' for everything within 6 A of the ligand")
                                     mmpbsa_input_file_button = gr.Button("Generate input file")
                                 with gr.Row():
-                                    mmpbsa_index_file_name_textbox = analysis_files.textbox("Index File Name", "mmpbsa_index.ndx")
+                                    mmpbsa_index_file_name_textbox = gr.Textbox(label="Index File Name", value="mmpbsa_index.ndx")
                                     mmpbsa_processes_slider = gr.Slider(label="MPI Processes", minimum=1, maximum=get_default_cpu_count(), value=1, step=1)
                                     mmpbsa_process_state = gr.State(ProcessStateDict())
                                     run_mmpbsa_button = gr.Button("Start", variant="primary")
