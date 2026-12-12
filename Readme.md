@@ -128,13 +128,23 @@ export GMX_MMPBSA_EXECUTABLE=/path/to/env/bin/gmx_MMPBSA
 The MM-PBSA panel explains what to install if it cannot find the binary, and the
 rest of the application works without it.
 
-Version 1.6.3 can raise `ValueError: math domain error` in `get_corrstd` during
-report generation. Version 1.6.5 handles the rounding error in that calculation.
+For existing 1.6.3 installations the WebUI uses the absolute difference of the
+two standard deviations during report generation. This avoids a rounding error
+that could abort a completed calculation. Version 1.6.5 includes its own fix.
+The 1.6.3 launcher also uses Python's Euclidean distance function for residue
+selections such as `within 6`, preserving the inclusive cutoff in ångströms.
+With either version, selecting one process uses the converter's built-in serial
+mode. Selecting two or more starts the MPI runtime from its installation.
 The converter uses the simulation installation's `GMXDATA/top` directory for
 force-field includes such as `charmm36.ff/forcefield.itp`. For a nonstandard
 installation, set `GMXDATA` to the directory containing `top` before starting the WebUI.
 If a run stops during topology conversion, the WebUI writes the converter's
 output to the replica's run log, for example `mmpbsa_run_0.log`, in the working directory.
+
+If Amber's `sander` segfaults during MM-GBSA residue decomposition, the WebUI
+keeps the completed frames and recalculates the interrupted frame and the
+remaining frames individually with the same topology and settings. The replica
+log records the recovery range and identifies any frame that still fails.
 
 ## Analysis
 
@@ -144,9 +154,10 @@ uses `gmx trjconv -pbc cluster` on the protein and ligand (`LIG`) and writes
 the entire system. This chooses periodic copies frame by frame and preserves
 ligand motion relative to the receptor.
 
-Use the centered trajectory for ligand RMSD, COM distance and minimum distance.
-Its coordinates and periodic box share the same orientation. The optional
-backbone fit produces a trajectory for viewing. To repair an older run, repeat
+Both analysis tabs select the fitted trajectory (`md_<seed>_fit.xtc`) first
+and the production trajectory (`md_<seed>.xtc`) second. You can choose the
+centered trajectory for periodic distance calculations that need coordinates
+and box vectors in their original orientation. To repair an older run, repeat
 the centering step on its whole or previously centered trajectory, then repeat
 the fit if needed. Start from a trajectory saved before rotational fitting.
 

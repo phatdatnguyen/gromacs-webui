@@ -7,6 +7,7 @@ they replaced had no coverage, no error handling and no status output.
 from __future__ import annotations
 
 import os
+import subprocess
 import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
@@ -58,6 +59,29 @@ def rename_first_oxygen_as_sidechain(structure_path: str) -> None:
 
 @requires_gromacs
 class ComplexImagingTests(WorkingDirectoryTestCase):
+    def test_damaged_input_diagnostic_survives_clustering_progress(self):
+        for name in ("md_2.tpr", "md_2_whole.xtc"):
+            Path(self.path(name)).touch()
+        output = Path(self.path("md_2_center.xtc"))
+        output.write_bytes(b"previous centered trajectory")
+
+        def command(args, **kwargs):
+            if args[1] == "select":
+                return subprocess.CompletedProcess(args, 0, "", "")
+            self.assertEqual(args[1], "trjconv")
+            Path(args[args.index("-o") + 1]).write_bytes(b"partial")
+            return subprocess.CompletedProcess(args, 1, "Clustering iteration 2 of 2...\r" * 100,
+                                               "Reading frame 10000\rCannot read trajectory, file possibly corrupted.")
+
+        with patch.object(complex_workflow, "_require_tpr_ligand"), patch.object(utils, "run_managed_command", command):
+            _, status = complex_workflow.on_center_protein(
+                self.working_directory_path, "md_2.tpr", "md_2_whole.xtc", output.name)
+        self.assertIn("Cannot read trajectory, file possibly corrupted", status)
+        self.assertIn("md_2_whole.xtc", status)
+        self.assertIn("original production trajectory", status)
+        self.assertNotIn("Clustering iteration", status)
+        self.assertEqual(output.read_bytes(), b"previous centered trajectory")
+
     def test_triclinic_boundary_crossing_preserves_ligand_motion_and_system(self):
         job = Path(self.working_directory_path)
         groups = [("GLY", ["N", "CA", "C"]), ("LIG", ["C1", "C2"]), ("NA", ["NA"])]

@@ -7,6 +7,7 @@ neither GROMACS nor any file from ./data.
 
 from __future__ import annotations
 
+import hashlib
 import inspect
 import os
 import shutil
@@ -147,22 +148,22 @@ class WorkingDirectoryTestCase(unittest.TestCase):
         os.chdir(REPO_ROOT)
         os.makedirs("data", exist_ok=True)
         os.makedirs("static", exist_ok=True)
-        self.addCleanup(self._clean_static)
-
         self._directory = tempfile.mkdtemp(prefix="_unittest_", dir="data")
         self.addCleanup(shutil.rmtree, self._directory, ignore_errors=True)
+        self.addCleanup(self._clean_static)
         self.working_directory_name = os.path.basename(self._directory)
         self.working_directory_path = os.path.join("data", self.working_directory_name)
 
-    @staticmethod
-    def _clean_static() -> None:
-        """Remove the viewer files the callbacks write into ./static.
+    def _clean_static(self) -> None:
+        """Remove viewer assets belonging to this test's job.
 
         Reading one of those trajectories back makes MDAnalysis cache frame offsets
         beside it as a hidden ".<name>_offsets.npz", so match with the leading dot
         stripped as well.
         """
-        prefixes = ("protein_md_", "complex_md_", "_unittest_")
+        digest = hashlib.sha256(os.fsencode(os.path.realpath(self._directory))).hexdigest()[:16]
+        prefixes = ("_unittest_", *(f"{workflow}_{view}_{digest}_" for workflow in ("protein_md", "complex_md")
+                                    for view in ("structure", "trajectory")))
         for name in os.listdir(os.path.join(REPO_ROOT, "static")):
             if name.lstrip(".").startswith(prefixes):
                 os.remove(os.path.join(REPO_ROOT, "static", name))

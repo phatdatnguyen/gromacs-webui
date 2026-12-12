@@ -692,38 +692,23 @@ def on_file_list_change(working_directory_path: str, protein_structure_file_name
     fit_backbone_input_traj_file_name_value = select_replica_file(
         center_protein_output_traj_file_name, trajectory_files)
 
-    # Update analysis input file dropdown
-    production_structure = (os.path.splitext(prod_md_run_input_file_name)[0] + ".gro"
-                            if prod_md_run_input_file_name else "")
-    if prod_md_run_input_file_name in run_input_files and production_structure in structure_files:
-        analysis_structure_file_name_value = production_structure
-    else:
-        analysis_structure_file_name_value = structure_files[0] if structure_files else None
-
-    # Update analysis input trajectory file dropdown
-    if fit_backbone_output_traj_file_name in trajectory_files:
-        analysis_input_traj_file_name_value = fit_backbone_output_traj_file_name
-    else:
-        production_trajectory_candidates = []
-        for run_input_name in (prod_md_run_input_file_name,
-                               prod_md_run_input_file_name_value):
-            if run_input_name:
-                stem = os.path.splitext(run_input_name)[0]
-                production_trajectory_candidates.extend(
-                    (stem + ".xtc", stem + ".trr"))
-        analysis_input_traj_file_name_value = next(
-            (name for name in production_trajectory_candidates
-             if name in trajectory_files),
-            trajectory_files[0] if trajectory_files else None)
-
-    analysis_tpr = fix_traj_run_input_file_name_value
-    if isinstance(selected_analysis_inputs, dict) and selected_analysis_inputs.get("directory") == working_directory_path:
-        if selected_analysis_inputs.get("structure") in structure_files:
-            analysis_structure_file_name_value = selected_analysis_inputs["structure"]
-        if selected_analysis_inputs.get("trajectory") in trajectory_files:
-            analysis_input_traj_file_name_value = selected_analysis_inputs["trajectory"]
-        if selected_analysis_inputs.get("tpr") in run_input_files:
-            analysis_tpr = selected_analysis_inputs["tpr"]
+    selected = selected_analysis_inputs if isinstance(selected_analysis_inputs, dict) else {}
+    if selected.get("directory") != working_directory_path:
+        selected = {}
+    analysis_tpr = selected.get("tpr")
+    if analysis_tpr not in run_input_files:
+        analysis_tpr = default_analysis_tpr(prod_md_run_input_file_name, run_input_files,
+                                            trajectory_files, file_df["File"])
+    analysis_structure_file_name_value = selected.get("structure")
+    if analysis_structure_file_name_value not in structure_files:
+        structure = Path(analysis_tpr).stem + ".gro" if analysis_tpr else None
+        analysis_structure_file_name_value = structure if structure in structure_files else next(iter(structure_files), None)
+    analysis_input_traj_file_name_value = selected.get("trajectory")
+    if analysis_input_traj_file_name_value not in trajectory_files:
+        analysis_input_traj_file_name_value = default_analysis_trajectory(
+            trajectory_files, analysis_tpr or prod_md_run_input_file_name,
+            fit_backbone_output_traj_file_name if analysis_tpr in (None, prod_md_run_input_file_name) else None,
+            center_protein_output_traj_file_name if analysis_tpr == prod_md_run_input_file_name else None)
 
     return file_df, \
         gr.update(choices=structure_files, value=topology_input_file_name_value), \

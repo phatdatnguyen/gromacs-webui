@@ -173,6 +173,30 @@ class WorkingDirectoryUIResetTests(WorkingDirectoryTestCase):
 
                 self.assertEqual(update["value"], "md.xtc")
 
+    def test_analysis_prefers_matching_fit_then_raw_xtc_in_both_workflows(self):
+        for name in ("md_0_fit.xtc", "md_4.tpr", "md_4_center.xtc", "md_4.xtc"):
+            with open(self.path(name), "w"):
+                pass
+        for module, index in ((protein_workflow, 31), (complex_workflow, 36)):
+            callback = module.on_file_list_change
+            fields = dict.fromkeys(inspect.signature(callback).parameters)
+            fields.update(working_directory_path=self.working_directory_path,
+                          prod_md_run_input_file_name="md_4.tpr",
+                          fit_backbone_output_traj_file_name="md_0_fit.xtc")
+            self.assertEqual(callback(**fields)[index]["value"], "md_4.xtc")
+            with open(self.path("md_4_fit.xtc"), "w"):
+                pass
+            self.assertEqual(callback(**fields)[index]["value"], "md_4_fit.xtc")
+            fields["selected_analysis_inputs"] = module.on_select_analysis_inputs(
+                self.working_directory_path, None, "md_4_center.xtc", "md_4.tpr")
+            self.assertEqual(callback(**fields)[index]["value"], "md_4_center.xtc")
+            os.unlink(self.path("md_4_fit.xtc"))
+
+    def test_imported_production_xtcs_prefer_fitted_even_without_a_tpr(self):
+        trajectories = ["em.trr", "md_7.xtc", "md_7_fit.xtc"]
+        self.assertEqual(utils.default_analysis_trajectory(trajectories, None), "md_7_fit.xtc")
+        self.assertEqual(utils.default_analysis_trajectory(trajectories[:-1], None), "md_7.xtc")
+
     def test_complex_analysis_keeps_selected_run_after_file_refresh(self):
         for name in ("md_0", "md_1", "em"):
             for suffix in (".tpr", ".gro", "_fit.xtc" if name != "em" else ".trr"):
@@ -186,15 +210,14 @@ class WorkingDirectoryUIResetTests(WorkingDirectoryTestCase):
         initial = callback(**values)
         self.assertEqual([initial[i]["value"] for i in (35, 36, 39)],
                          ["md_1.gro", "md_1_fit.xtc", "md_1.tpr"])
-        # A generic centered file could belong to either TPR. Prefer the
-        # run-specific centered trajectory once it exists.
+        # A centered trajectory stays available alongside the preferred fitted XTC.
         with open(self.path("md_center.xtc"), "wb"):
             pass
         values["center_protein_output_traj_file_name"] = "md_center.xtc"
         self.assertEqual(callback(**values)[36]["value"], "md_1_fit.xtc")
         with open(self.path("md_1_center.xtc"), "wb"):
             pass
-        self.assertEqual(callback(**values)[36]["value"], "md_1_center.xtc")
+        self.assertEqual(callback(**values)[36]["value"], "md_1_fit.xtc")
         values["selected_analysis_inputs"] = complex_workflow.on_select_analysis_inputs(
             self.working_directory_path, "md_0.gro", "md_0_fit.xtc", "md_0.tpr", None)
         refresh = callback(**values)

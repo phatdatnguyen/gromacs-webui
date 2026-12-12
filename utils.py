@@ -1462,8 +1462,23 @@ def _is_executable(path: str) -> bool:
     return os.path.isfile(path) and os.access(path, os.X_OK)
 
 
-# gmx_MMPBSA imports mpi4py unconditionally, even for a serial run, so MPI has to
-# initialise before it can fall back to its serial path.
+def gmx_mmpbsa_command(executable: str) -> list[str]:
+    """Run supported Python installations using the converter's own interpreter."""
+    program = Path(executable)
+    python = program.with_name("python")
+    if (program.name == "gmx_MMPBSA" and program.parent.name == "bin"
+            and program.is_file() and _is_executable(str(python))):
+        with program.open("rb") as handle:
+            shebang = handle.readline(512)
+        if shebang.startswith(b"#!") and b"python" in shebang:
+            metadata = program.parent.parent.glob("lib/python*/site-packages/gmx_*.dist-info")
+            if any(path.name.lower() in {"gmx_mmpbsa-1.6.3.dist-info", "gmx_mmpbsa-1.6.5.dist-info"}
+                   for path in metadata):
+                return [str(python), str(PROJECT_ROOT / "mmpbsa_tools" / "launch.py"), executable]
+    return [executable]
+
+
+# Default transport for jobs using the native MPI runtime.
 GMX_MMPBSA_FABRIC_ENVIRONMENT_VARIABLE: str = "I_MPI_FABRICS"
 GMX_MMPBSA_DEFAULT_FABRIC: str = "shm"
 
@@ -1500,6 +1515,18 @@ def get_gmx_mmpbsa_environment(executable: str) -> dict[str, str]:
         for key in ("PYTHONPATH", "PYTHONHOME", "LD_LIBRARY_PATH", "GMXBIN", "GMXLDLIB"):
             environment.pop(key, None)
         environment["PYTHONNOUSERSITE"] = "1"
+        environment["AMBERHOME"] = str(Path(bin_directory).parent)
+    # gmx_MMPBSA discovers sander on PATH. Keep its chosen Amber executables
+    # for native runs and replay, including in child MPI ranks.
+    wrapper_directory = PROJECT_ROOT / "mmpbsa_tools"
+    native_path = os.pathsep.join(directory for directory in environment["PATH"].split(os.pathsep)
+                                  if Path(directory).resolve() != wrapper_directory)
+    sander = shutil.which("sander", path=native_path)
+    cpptraj = shutil.which("cpptraj", path=native_path)
+    if sander and cpptraj:
+        environment["GMX_WEBUI_SANDER"] = os.path.abspath(sander)
+        environment["GMX_WEBUI_CPPTRAJ"] = os.path.abspath(cpptraj)
+        environment["PATH"] = str(wrapper_directory) + os.pathsep + native_path
     environment.setdefault(GMX_MMPBSA_FABRIC_ENVIRONMENT_VARIABLE, GMX_MMPBSA_DEFAULT_FABRIC)
     # Include the active Python stack in mmpbsa_run.log on a native converter crash.
     environment.setdefault("PYTHONFAULTHANDLER", "1")
@@ -2817,6 +2844,9 @@ class GromacsCommandError(RuntimeError):
         self.process = process
 
 
+GMX_TRAJECTORY_READ_ERROR = "Cannot read trajectory"
+
+
 def run_checked_command(
         cmd: Sequence[str], cwd: str | None = None, stdin_input: str | None = None,
         error_lines: int = 25, env: dict[str, str] | None = None, *,
@@ -2835,20 +2865,16 @@ def run_checked_command(
         # GROMACS reserves stderr for banners and diagnostics while several
         # tools put routine progress on stdout.  Once stderr contains a known
         # error marker, do not append that progress after the fatal block.
-        diagnostic_output = (
-            stderr_output if any(
-                marker in stderr_output
-                for marker in ("Fatal error", "Error in user input",
-                               "Inconsistency in user input"))
-            else output
-        )
+        error_markers = ("Fatal error", "Error in user input", "Inconsistency in user input",
+                         GMX_TRAJECTORY_READ_ERROR)
+        diagnostic_output = stderr_output if any(marker in stderr_output for marker in error_markers) else output
         lines = [line for line in diagnostic_output.splitlines() if line.strip()]
 
         # GROMACS prints a version banner before the diagnostic, so start the
         # message at the error block itself and fall back to the tail otherwise.
         marker_index = None
         for index, line in enumerate(lines):
-            if line.lstrip().startswith(("Fatal error", "Error in user input", "Inconsistency in user input")):
+            if line.lstrip().startswith(error_markers):
                 marker_index = index
 
         too_many_warnings = "too many warnings" in output.lower()
@@ -5567,6 +5593,42 @@ def replica_file_names(seed: int) -> tuple[str, ...]:
     return (f"nvt_{seed}.mdp", f"nvt_{seed}.tpr", f"npt_{seed}.mdp", f"npt_{seed}.tpr",
             f"md_{seed}.mdp", f"md_{seed}.tpr", f"md_{seed}_whole.xtc",
             f"md_{seed}_center.xtc", f"md_{seed}_fit.xtc")
+
+
+def default_analysis_tpr(preferred: str | None, run_inputs: list[str], trajectories: list[str],
+                         newest_files: Sequence[str]) -> str | None:
+    if preferred in run_inputs:
+        return preferred
+    available = set(trajectories)
+    for name in newest_files:
+        if name in run_inputs and name.lower().startswith("md"):
+            stem = Path(name).stem
+            if any(stem + suffix in available for suffix in
+                   ("_fit.xtc", ".xtc", "_fit.trr", ".trr", "_center.xtc", "_center.trr")):
+                return name
+    return select_replica_file(preferred, run_inputs)
+
+
+def default_analysis_trajectory(trajectories: list[str], run_input: str | None,
+                                fitted: str | None = None, centered: str | None = None) -> str | None:
+    """Prefer the fitted XTC, then the raw XTC from the same production run."""
+    stem = Path(run_input).stem if run_input else None
+    candidates = [f"{stem}_fit.xtc", f"{stem}.xtc"] if stem else []
+    candidates.append(fitted)
+    if stem:
+        candidates.extend([f"{stem}_fit.trr", f"{stem}.trr", f"{stem}_center.xtc", f"{stem}_center.trr"])
+    candidates.append(centered)
+    seed = analysis_replica_seed(None, run_input)
+    for name in candidates:
+        if name in trajectories and (seed is None or analysis_replica_seed(name, None, seed) == seed):
+            return name
+    # Imported trajectories may have no production TPR. Keep the same preference
+    # when the files are listed alphabetically (which puts raw before fitted).
+    for pattern in (r"md(?:_-?\d+)?_fit\.xtc", r"md(?:_-?\d+)?\.xtc"):
+        for name in trajectories:
+            if re.fullmatch(pattern, name, re.I):
+                return name
+    return next(iter(trajectories), None)
 
 
 def analysis_replica_seed(trajectory: str | None, run_input: str | None,

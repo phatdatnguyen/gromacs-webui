@@ -1,0 +1,141 @@
+#!/usr/bin/env python3
+"""Run Amber's sander and recover interrupted MM-GBSA single-point decomposition."""
+import os
+from pathlib import Path
+import re
+import signal
+import subprocess
+import sys
+import tempfile
+
+
+FRAME = re.compile(rb"^minimizing coord set #\s*(\d+)\s*$")
+SEGFAULT = {-signal.SIGSEGV, 128 + signal.SIGSEGV}
+
+
+def run_arguments(args):
+    """Match the GB decomposition invocation produced by gmx_MMPBSA."""
+    try:
+        paths = {flag: Path(args[args.index(flag) + 1]) for flag in ("-i", "-p", "-y", "-o")}
+    except (ValueError, IndexError):
+        return None
+    if "-O" not in args or not re.search(r"gb_decomp_(com|rec|lig)\.mdin$", paths["-i"].name):
+        return None
+    with paths["-i"].open() as handle:
+        mdin = "\n".join(line.partition("!")[0] for line in handle)
+    if not all(re.search(pattern, mdin, re.I) for pattern in (
+            r"\bimin\s*=\s*5\b", r"\bgbsa\s*=\s*2\b", r"\bidecomp\s*=\s*[1-4]\b")):
+        return None
+    return paths
+
+
+def complete_prefix(report):
+    """The next frame's marker proves the previous frame finished writing."""
+    count = offset = 0
+    with report.open("rb") as handle:
+        for line in handle:
+            if not line.endswith(b"\n"):
+                break  # The crash can truncate even the next frame number.
+            match = FRAME.match(line)
+            if match:
+                if int(match[1]) != count + 1:
+                    raise ValueError("Unexpected frame numbering in the interrupted sander output.")
+                count += 1
+                offset = handle.tell() - len(line)
+    return max(0, count - 1), offset if count > 1 else 0
+
+
+def append_frame(source, destination, number, last):
+    """Write one verified frame using its original ordinal in the rank's output."""
+    in_frame = False
+    energies = 0
+    timings = False
+    with source.open("rb") as handle:
+        for line in handle:
+            match = FRAME.match(line)
+            if match:
+                if in_frame or int(match[1]) != 1:
+                    raise ValueError("Expected exactly one sander frame.")
+                in_frame = True
+                line = b"minimizing coord set #%6d\n" % number
+            if line.startswith(b" BOND "):
+                energies += 1
+            if line.split() == [b"5.", b"TIMINGS"]:
+                timings = True
+            if (in_frame or number == 1) and (last or not timings):
+                destination.write(line)
+    if not in_frame or energies != 1 or not timings:
+        raise ValueError(f"Incomplete sander report for frame {number}.")
+
+
+def recover(args, paths, solver, cpptraj):
+    trajectory, report = paths["-y"], paths["-o"]
+    # Use cpptraj from the converter environment to read both standard Amber formats.
+    with trajectory.open("rb") as handle:
+        magic = handle.read(4)
+    fmt = "netcdf" if magic.startswith((b"CDF", b"\x89HDF")) else "mdcrd"
+    read_trajectory = [cpptraj, "-p", str(paths["-p"]), "-y", str(trajectory)]
+    length = subprocess.check_output([*read_trajectory, "-tl"], text=True)
+    match = re.search(r"^Frames:\s*(\d+)\s*$", length, re.M)
+    completed, offset = complete_prefix(report)
+    if not match or not 0 <= completed < int(match[1]):
+        raise ValueError("Cannot match the interrupted output to the input frames.")
+    total = int(match[1])
+    print(f"MM-GBSA: sander crashed during {paths['-p']} decomposition. Keeping {completed} "
+          f"complete frames and evaluating frames {completed + 1} through {total} individually.",
+          file=sys.stderr, flush=True)
+    with tempfile.TemporaryDirectory(dir=".", prefix=".sander-recovery-") as scratch:
+        # Refer to controlled filenames in cpptraj's command language. Keep original
+        # paths (which may contain spaces) in argv or filesystem operations.
+        (Path(scratch) / "input").symlink_to(trajectory.resolve())
+        snapshot = str(Path(scratch) / ("frame.nc" if fmt == "netcdf" else "frame.mdcrd"))
+        single_report = Path(scratch) / "frame.mdout"
+        single_args = args.copy()
+        single_args[single_args.index("-y") + 1] = snapshot
+        single_args[single_args.index("-o") + 1] = str(single_report)
+        with report.open("r+b") as output:
+            output.seek(offset)
+            output.truncate()
+            for number in range(completed + 1, total + 1):
+                # Start a fresh output trajectory each time, including on cpptraj versions
+                # which append to an existing trajectory by default.
+                Path(snapshot).unlink(missing_ok=True)
+                commands = f"trajin input {number} {number} 1\ntrajout {Path(snapshot).name} {fmt}\nrun\n"
+                subprocess.run([cpptraj, "-p", str(paths["-p"].resolve())], input=commands,
+                               text=True, cwd=scratch, stdout=subprocess.DEVNULL, check=True)
+                code = subprocess.call([solver, *single_args])
+                if code in SEGFAULT:
+                    print(f"MM-GBSA: retrying {paths['-p']} frame {number} once after a native crash.",
+                          file=sys.stderr, flush=True)
+                    code = subprocess.call([solver, *single_args])
+                if code:
+                    raise RuntimeError(f"sander failed on {paths['-p']} frame {number}/{total} (status {code}).")
+                boundary = output.tell()
+                try:
+                    append_frame(single_report, output, number, number == total)
+                except (OSError, ValueError):
+                    output.truncate(boundary)
+                    raise
+                output.flush()
+    print(f"MM-GBSA: recovered all {total} frames for {paths['-p']}.", file=sys.stderr, flush=True)
+
+
+def main(args):
+    solver = os.environ["GMX_WEBUI_SANDER"]
+    paths = run_arguments(args)
+    if paths is None:
+        os.execv(solver, [solver, *args])
+    # With -O, only records written by this invocation may be kept on recovery.
+    paths["-o"].write_bytes(b"")
+    code = subprocess.call([solver, *args])
+    if code not in SEGFAULT:
+        return code if code >= 0 else 128 - code
+    recover(args, paths, solver, os.environ["GMX_WEBUI_CPPTRAJ"])
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main(sys.argv[1:]))
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
+        sys.exit(f"MM-GBSA sander recovery failed: {error}")

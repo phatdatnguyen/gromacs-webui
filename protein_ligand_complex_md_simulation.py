@@ -781,34 +781,19 @@ def on_file_list_change(working_directory_path: str, protein_structure_file_name
     analysis_tpr = selected.get("tpr")
     analysis_topology = selected.get("topology")
     if analysis_tpr not in run_input_files:
-        if prod_md_run_input_file_name in run_input_files:
-            analysis_tpr = prod_md_run_input_file_name
-        else:
-            analysis_tpr = fix_traj_run_input_file_name_value
-            for name in file_df["File"]:  # most recently modified first
-                if name not in run_input_files or not name.lower().startswith("md"):
-                    continue
-                if any(Path(name).stem + ext in trajectory_files for ext in
-                       ("_center.xtc", "_center.trr", "_fit.xtc", ".xtc", ".trr")):
-                    analysis_tpr = name
-                    break
+        analysis_tpr = default_analysis_tpr(prod_md_run_input_file_name, run_input_files,
+                                            trajectory_files, file_df["File"])
     stem = Path(analysis_tpr).stem if analysis_tpr else ""
     if analysis_structure not in structure_files:
         analysis_structure = (stem + ".gro" if stem + ".gro" in structure_files
                               else next(iter(structure_files), None))
     if analysis_trajectory not in trajectory_files:
-        # Periodic distances need the coordinates and box in their original
-        # common orientation. gmx rms performs its own backbone fit.
-        candidates = [stem + "_center.xtc", stem + "_center.trr"]
         production_inputs = {name for name in run_input_files
                              if name == prod_md_run_input_file_name or name.lower().startswith("md")}
-        if production_inputs == {analysis_tpr}:
-            candidates.append(center_protein_output_traj_file_name)
-        if analysis_tpr == prod_md_run_input_file_name:
-            candidates.append(fit_backbone_output_traj_file_name)
-        candidates.extend([stem + "_fit.xtc", stem + ".xtc", stem + ".trr", fit_backbone_output_traj_file_name])
-        analysis_trajectory = next((name for name in candidates if name in trajectory_files),
-                                   next(iter(trajectory_files), None))
+        analysis_trajectory = default_analysis_trajectory(
+            trajectory_files, analysis_tpr or prod_md_run_input_file_name,
+            fit_backbone_output_traj_file_name if analysis_tpr == prod_md_run_input_file_name else None,
+            center_protein_output_traj_file_name if production_inputs == {analysis_tpr} else None)
     if analysis_topology not in topology_files:
         analysis_topology = prod_md_input_topology_file_name_value
 
@@ -2700,7 +2685,11 @@ def on_center_protein(working_directory_path: str, run_input_file_name: str, inp
         
         status = f"Trajectory centered successfully with {LIGAND_RESNAME} in the protein complex. All system atoms were retained."
     except Exception as exc:
-        status = "Error fixing trajectory!\n" + str(exc)
+        status = "Error fixing trajectory!<br>" + html.escape(str(exc))
+        if isinstance(exc, GromacsCommandError) and GMX_TRAJECTORY_READ_ERROR in (exc.process.stderr or ""):
+            status += (f"<br>GROMACS could not read {html.escape(input_traj_file_name)}. "
+                       "Repeat “Make molecules whole and wrap solvent” with the original production "
+                       "trajectory for this replica, then retry centering.")
         return get_files_in_working_directory(working_directory_path), "<span style='color:red;'>" + status + "</span>"
         
     return get_files_in_working_directory(working_directory_path), "<span style='color:green;'>" + status + "</span>"
@@ -3548,7 +3537,7 @@ def on_run_mmpbsa(working_directory_path: str, run_input_file_name: str,
             run_directory = validate_local_file_path(working_directory_path, seeded_file_name("mmpbsa", seed))
             Path(run_directory).mkdir(exist_ok=True)
 
-        cmd = [executable, "-O", "-nogui", "-cg", "0", "1"]
+        cmd = [*gmx_mmpbsa_command(executable), "-O", "-nogui", "-cg", "0", "1"]
         paths = [
             ("-i", mmpbsa_input_file_name),
             ("-cs", run_input_file_name),

@@ -7,11 +7,15 @@ mocked and the parser against a captured results file.
 from __future__ import annotations
 
 import os
+import runpy
+import shutil
 import subprocess
+import sys
 import textwrap
 import unittest
 import unittest.mock
 from pathlib import Path
+from types import SimpleNamespace
 
 import pandas as pd
 
@@ -971,10 +975,53 @@ class MmpbsaMpiEnvironmentTests(WorkingDirectoryTestCase):
             environment = utils.get_gmx_mmpbsa_environment("/opt/gmxMMPBSA/bin/gmx_MMPBSA")
         self.assertEqual(environment[utils.GMX_MMPBSA_FABRIC_ENVIRONMENT_VARIABLE], "shm:ofi")
 
-    def test_the_installation_bin_goes_first_on_path(self):
+    def test_the_installation_bin_precedes_host_programs(self):
         """mpirun is a script that looks up mpiexec.hydra by name."""
-        environment = utils.get_gmx_mmpbsa_environment("/opt/gmxMMPBSA/bin/gmx_MMPBSA")
-        self.assertTrue(environment["PATH"].startswith("/opt/gmxMMPBSA/bin" + os.pathsep))
+        with unittest.mock.patch.dict(os.environ, {"PATH": "/host/bin"}):
+            env = utils.get_gmx_mmpbsa_environment("/opt/gmxMMPBSA/bin/gmx_MMPBSA")
+        self.assertEqual(env["PATH"].split(os.pathsep), ["/opt/gmxMMPBSA/bin", "/host/bin"])
+
+    def test_recovery_uses_converter_amber_tools_even_if_wrapper_already_on_path(self):
+        native = Path(self.working_directory_path).resolve() / "bin"
+        native.mkdir()
+        for name in ("sander", "cpptraj"):
+            (native / name).touch(mode=0o755)
+        wrappers = str(utils.PROJECT_ROOT / "mmpbsa_tools")
+        with unittest.mock.patch.dict(os.environ, {"PATH": wrappers}):
+            env = utils.get_gmx_mmpbsa_environment(str(native / "gmx_MMPBSA"))
+        self.assertEqual(env["GMX_WEBUI_SANDER"], str(native / "sander"))
+        self.assertEqual(env["GMX_WEBUI_CPPTRAJ"], str(native / "cpptraj"))
+        self.assertEqual(shutil.which("sander", path=env["PATH"]), str(Path(wrappers) / "sander"))
+        self.assertEqual(env["PATH"].split(os.pathsep).count(wrappers), 1)
+
+    def test_163_launcher_handles_numpy_coordinates_at_the_residue_cutoff(self):
+        import numpy as np
+
+        package = SimpleNamespace(__version__="v1.6.3", utils=SimpleNamespace())
+        entry = Path(self.path("converter.py"))
+        entry.write_text("from GMXMMPBSA import utils\nget_dist = utils.get_dist\n")
+        launcher = str(utils.PROJECT_ROOT / "mmpbsa_tools/launch.py")
+        with unittest.mock.patch.dict(sys.modules, {"GMXMMPBSA": package}), \
+                unittest.mock.patch.object(sys, "argv", [launcher, str(entry), "MPI"]):
+            runpy.run_path(launcher, run_name="__main__")
+        origin = np.array([1., 2., 3.])
+        self.assertEqual(package.utils.get_dist(origin, np.array([3., 6., 7.])), 6.)
+        self.assertGreater(package.utils.get_dist(origin, [1., 2., np.nextafter(9., 10.)]), 6.)
+
+    def test_launcher_uses_the_supported_packages_own_python(self):
+        prefix = Path(self.working_directory_path).resolve()
+        program = str(prefix / "bin" / "gmx_MMPBSA")
+        (prefix / "bin").mkdir()
+        Path(program).write_text("#!/usr/bin/env python\n")
+        (prefix / "bin" / "python").touch(mode=0o755)
+        metadata = prefix / "lib/python3.9/site-packages/gmx_MMPBSA-1.6.3.dist-info"
+        metadata.mkdir(parents=True)
+        expected = [str(prefix / "bin" / "python"), str(utils.PROJECT_ROOT / "mmpbsa_tools/launch.py"), program]
+        self.assertEqual(utils.gmx_mmpbsa_command(program), expected)
+        metadata.rename(metadata.with_name("gmx_mmpbsa-1.6.5.dist-info"))
+        self.assertEqual(utils.gmx_mmpbsa_command(program), expected)
+        Path(program).write_text("#!/bin/sh\n")
+        self.assertEqual(utils.gmx_mmpbsa_command(program), [program])
 
     def test_bundled_conda_engine_uses_its_own_runtime(self):
         prefix = Path(self.working_directory_path)
